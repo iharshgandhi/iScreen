@@ -1,0 +1,180 @@
+--- a/lib/raop.c
++++ b/lib/raop.c
+@@ -266,5 +266,14 @@
+     const char *client_session_id = http_request_get_header(request, "X-Apple-Session-ID");
+     const char *host = http_request_get_header(request, "Host");
+-    hls_request =  (host && !cseq && !client_session_id);
++    /* Only playlist fetches belong to the reverse HLS proxy. Direct
++       photo and playback controls may omit X-Apple-Session-ID. */
++    bool media_control = iscreen_media_control(url);
++    hls_request = host && !cseq && !client_session_id && !media_control &&
++        !strcmp(method, "GET");
++    if (media_control && !client_session_id && raop->use_pin) {
++        *response = http_response_create();
++        http_response_init(*response, protocol, 403, "Forbidden");
++        return;
++    }
+ 
+     if (conn->connection_type == CONNECTION_TYPE_UNKNOWN) {
+@@ -320,5 +329,5 @@
+                 }
+             }
+-        } else if (host) {
++        } else if (hls_request) {
+             logger_log(raop->logger, LOGGER_DEBUG, "New connection %p identified as Connection type HLS", ptr);            
+             httpd_set_connection_type(raop->httpd, ptr, CONNECTION_TYPE_HLS);
+@@ -397,5 +406,8 @@
+     
+     if (client_session_id) {
+-        assert(!strcmp(client_session_id, conn->client_session_id));
++        if (!conn->client_session_id || strcmp(client_session_id, conn->client_session_id)) {
++            http_response_init(*response, protocol, 400, "Bad Request");
++            return;
++        }
+     }
+ 
+--- a/lib/http_request.c
++++ b/lib/http_request.c
+@@ -18,4 +18,5 @@
+ #include <stdlib.h>
+ #include <string.h>
++#include <strings.h>
+ #include <assert.h>
+ #include <stdio.h>
+@@ -125,6 +126,11 @@
+     http_request_t *request = parser->data;
+ 
+-    request->data = realloc(request->data, request->datalen + length);
+-    assert(request->data);
++    /* Bound partial bodies before allocating, including chunked transfers. */
++    size_t limit = request->url && !strcmp(request->url, "/play") ? 1024u * 1024u : 32u * 1024u * 1024u;
++    if (!length) return 0;
++    if ((size_t)request->datalen > limit || length > limit - request->datalen) return -1;
++    char *next = realloc(request->data, request->datalen + length);
++    if (!next) return -1;
++    request->data = next;
+ 
+     memcpy(request->data+request->datalen, at, length);
+@@ -267,5 +273,5 @@
+ 
+     for (int i = 0; i < request->headers_size; i += 2) {
+-        if (!strcmp(request->headers[i], name)) {
++        if (!strcasecmp(request->headers[i], name)) {
+             return request->headers[i+1];
+         }
+--- a/lib/http_handlers.h
++++ b/lib/http_handlers.h
+@@ -171,4 +171,8 @@
+                "client HTTP request PUT /photo: %d bytes assetKey=%s action=%s transition=%s",
+                datalen, asset_key ? asset_key : "", action ? action : "", transition ? transition : "");
++    if (datalen > 32 * 1024 * 1024) {
++        http_response_init(response, "HTTP/1.1", 413, "Payload Too Large");
++        return;
++    }
+     if (raop->callbacks.on_photo) {
+         raop->callbacks.on_photo(raop->callbacks.cls, data, datalen, asset_key, action, transition);
+@@ -747,4 +751,6 @@
+    "FCUP Request" request to the Client on the reverse http channel, to request the HLS Master Playlist */
+ 
++#include "iscreen_text_play.h"
++
+ static void
+ http_handler_play(raop_conn_t *conn, http_request_t *request, http_response_t *response,
+@@ -755,40 +761,45 @@
+     plist_t req_root_node = NULL;
+     float start_position_seconds = 0.0f;
+-    bool data_is_binary_plist = false;
+-    char supported_hls_proc_names[] = "YouTube;";
+     airplay_video_t *airplay_video = NULL;
+-    
+-    logger_log(raop->logger, LOGGER_DEBUG, "http_handler_play");
+-
+-    const char* apple_session_id = http_request_get_header(request, "X-Apple-Session-ID");
+-    if (!apple_session_id) {
+-        logger_log(raop->logger, LOGGER_ERR, "Play request had no X-Apple-Session-ID");
+-        goto play_error;
+-    }
+-
+-    int request_datalen = -1;    
+-    const char *request_data = http_request_get_data(request, &request_datalen);
+-
+-    if (request_datalen > 0) {
+-        char *header_str = NULL;
+-        http_request_get_header_string(request, &header_str);
+-        logger_log(raop->logger, LOGGER_DEBUG, "request header:\n%s", header_str);
+-        data_is_binary_plist = (strstr(header_str, "x-apple-binary-plist") != NULL);
+-        free (header_str);
+-    }
+-
+-    if (!data_is_binary_plist) {
+-         logger_log(raop->logger, LOGGER_ERR, "Play request Content is not binary_plist (unsupported)");
+-         goto play_error;
+-    }
+-
+-    plist_from_bin(request_data, request_datalen, &req_root_node);
+-
+-    plist_t req_uuid_node = plist_dict_get_item(req_root_node, "uuid");
+-    if (!req_uuid_node) {
+-       goto play_error;
+-    }
+-    char* playback_uuid = NULL;
+-    plist_get_string_val(req_uuid_node, &playback_uuid);
++    const char *apple_session_id = http_request_get_header(request, "X-Apple-Session-ID");
++    int size = 0;
++    const char *body = http_request_get_data(request, &size);
++    if (!body || size <= 0) goto play_error;
++    if (size >= 8 && !memcmp(body, "bplist00", 8)) {
++        plist_from_bin(body, size, &req_root_node);
++    } else {
++        req_root_node = iscreen_text_play(body, size);
++    }
++    if (!req_root_node || plist_get_node_type(req_root_node) != PLIST_DICT) goto play_error;
++    plist_t loc = plist_dict_get_item(req_root_node, "Content-Location");
++    if (loc) plist_get_string_val(loc, &playback_location);
++    if (!playback_location) goto play_error;
++
++    char *playback_uuid = NULL;
++    plist_t uuid = plist_dict_get_item(req_root_node, "uuid");
++    if (uuid) plist_get_string_val(uuid, &playback_uuid);
++    plist_t proc = plist_dict_get_item(req_root_node, "clientProcName");
++    if (proc) plist_get_string_val(proc, &client_proc_name);
++    bool proxy = client_proc_name && !strcmp(client_proc_name, "YouTube") &&
++        strstr(playback_location, "/master.m3u8");
++    plist_mem_free(client_proc_name);
++    if (!apple_session_id || !playback_uuid || !*playback_uuid || !proxy) {
++        /* A direct URL needs no FCUP playlist or UUID. */
++        if (strncasecmp(playback_location, "http://", 7) && strncasecmp(playback_location, "https://", 8)) {
++            plist_mem_free(playback_uuid);
++            goto play_error;
++        }
++        double seconds = 0;
++        plist_t pos = plist_dict_get_item(req_root_node, "Start-Position-Seconds");
++        if (pos) plist_get_real_val(pos, &seconds);
++        logger_log(raop->logger, LOGGER_INFO, "Direct video request");
++        raop->callbacks.on_video_play(raop->callbacks.cls, playback_location, (float)seconds);
++        plist_mem_free(playback_uuid);
++        plist_mem_free(playback_location);
++        plist_free(req_root_node);
++        return;
++    }
++    plist_mem_free(playback_location);
++    playback_location = NULL;
+ 
+ #if 0
+@@ -885,16 +896,4 @@
+     } else {
+         plist_get_string_val(req_content_location_node, &playback_location);
+-    }
+-
+-    plist_t req_client_proc_name_node = plist_dict_get_item(req_root_node, "clientProcName");
+-    if (!req_client_proc_name_node) {
+-        goto play_error;
+-    } else {
+-        plist_get_string_val(req_client_proc_name_node, &client_proc_name);
+-        if (!strstr(supported_hls_proc_names, client_proc_name)){
+-            logger_log(raop->logger, LOGGER_WARNING, "Unsupported HLS streaming format: clientProcName %s not found in supported list: %s",
+-                       client_proc_name, supported_hls_proc_names);
+-        }
+-        plist_mem_free(client_proc_name);
+     }
+ 

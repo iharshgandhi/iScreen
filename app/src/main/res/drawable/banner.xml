@@ -1,0 +1,8 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="320dp" android:height="180dp">
+        <shape><solid android:color="#002B32" /></shape>
+    </item>
+    <item android:width="180dp" android:height="180dp" android:gravity="center">
+        <bitmap android:src="@drawable/sundae" android:gravity="fill" />
+    </item>
+</layer-list>

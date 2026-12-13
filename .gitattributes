@@ -1,0 +1,2 @@
+app/src/main/cpp/patches/*.patch text eol=lf whitespace=-blank-at-eol,-blank-at-eof
+app/src/test/cpp/*.sh text eol=lf

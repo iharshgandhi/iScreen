@@ -1,0 +1,56 @@
+--- a/lib/raop_rtp_mirror.c
++++ b/lib/raop_rtp_mirror.c
+@@ -18,2 +18,4 @@
+ #include "raop_rtp_mirror.h"
++#include <android/log.h>
++#define MIRROR_EVENT(msg) __android_log_write(ANDROID_LOG_INFO, "iScreenMirror", msg)
+ 
+@@ -106,2 +108,3 @@
+     int mirror_data_sock;
++    uint64_t setup_id;
+ 
+@@ -171,2 +174,10 @@
+ {
++    // SETUP may be repeated on the same control session. Preserve an active
++    // stream on a retry, and join an old reader before replacing its state.
++    MUTEX_LOCK(raop_rtp_mirror->run_mutex);
++    bool duplicate = raop_rtp_mirror->running && raop_rtp_mirror->setup_id == *streamConnectionID;
++    MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
++    if (duplicate) return;
++    raop_rtp_mirror_stop(raop_rtp_mirror);
++    raop_rtp_mirror->setup_id = *streamConnectionID;
+     mirror_buffer_init_aes(raop_rtp_mirror->buffer, streamConnectionID);
+@@ -258,2 +269,3 @@
+ 
++            MIRROR_EVENT("Video TCP connected");
+             // We're calling recv for a certain amount of data, so we need a timeout
+@@ -312,2 +324,4 @@
+                            "raop_rtp_mirror tcp socket was closed by client (recv returned 0); got %d bytes of 128 byte header",readstart);
++                MIRROR_EVENT("Video TCP closed between packets");
++                CLOSESOCKET(stream_fd);
+                 FD_CLR(stream_fd, &rfds);
+@@ -337,1 +351,2 @@
+             if (first_packet) {
++                MIRROR_EVENT("First video transport header");
+@@ -834,2 +849,3 @@
+     }
++    free(payload);
+     /* Close the stream file descriptor */
+@@ -853,4 +869,3 @@
+     if (unsupported_codec) {
+-        CLOSESOCKET(raop_rtp_mirror->mirror_data_sock);
+-        raop_rtp_mirror_stop(raop_rtp_mirror);
++        // Control thread owns join and socket close.
+         raop_rtp_mirror->callbacks.video_reset(raop_rtp_mirror->callbacks.cls, RESET_TYPE_RTP_SHUTDOWN);
+@@ -904,2 +919,6 @@
+     if (raop_rtp_mirror->running || !raop_rtp_mirror->joined) {
++        if (raop_rtp_mirror->running) {
++            *mirror_data_lport = raop_rtp_mirror->mirror_data_lport;
++            MIRROR_EVENT("Repeated SETUP reused live listener");
++        }
+         MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
+@@ -938,3 +957,3 @@
+     MUTEX_LOCK(raop_rtp_mirror->run_mutex);
+-    if (!raop_rtp_mirror->running || raop_rtp_mirror->joined) {
++    if (raop_rtp_mirror->joined) {
+         MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);

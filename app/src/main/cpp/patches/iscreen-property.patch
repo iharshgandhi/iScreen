@@ -1,0 +1,150 @@
+--- a/lib/http_handlers.h
++++ b/lib/http_handlers.h
+@@ -23,3 +23,3 @@
+ *hls_get_current_video(raop_t *raop) {
+-    if (raop->current_video < 0) {
++    if (raop->current_video < 0 || raop->current_video >= MAX_AIRPLAY_VIDEO) {
+         logger_log(raop->logger, LOGGER_ERR, "hls_get_current_video: failed to identify current_playlist");
+@@ -27,3 +27,2 @@
+     }
+-    assert(raop->airplay_video[raop->current_video]);
+     return (void *) raop->airplay_video[raop->current_video];
+@@ -153,3 +152,5 @@
+ 
++    /* Keep cached playlists for replay, but ignore controls after Stop. */
++    raop->current_video = -1;
+     raop->callbacks.on_video_stop(raop->callbacks.cls);
+ }
+@@ -205,81 +206,36 @@
+ 
+-    airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
+-    assert(airplay_video);
+     if (!strcmp(property, "selectedMediaArray")) {
+-        /* verify that this request contains a binary plist*/
+-        char *header_str = NULL;
+-        int request_datalen = 0;
+-        http_request_get_header_string(request, &header_str);
+-        bool is_plist = strstr(header_str,"apple-binary-plist");
+-        free(header_str);
+-        if (!is_plist) {
+-            logger_log(raop->logger, LOGGER_DEBUG, "POST /setProperty?selectedMediaArray"
+-                       "does not provide an apple-binary-plist");
++        /* Direct URLs and late controls after /stop have no proxy playlist.
++         * Acknowledge an optional selection without changing the player. */
++        airplay_video_t *airplay_video = hls_get_current_video(raop);
++        if (!airplay_video) goto post_error;
++        int size = 0;
++        const char *body = http_request_get_data(request, &size);
++        if (!body || size < 8 || memcmp(body, "bplist00", 8)) goto post_error;
++        plist_t root = NULL;
++        plist_from_bin(body, size, &root);
++        if (!root) goto post_error;
++        plist_t options = plist_get_node_type(root) == PLIST_DICT
++            ? plist_dict_get_item(root, "value") : NULL;
++        if (!options || plist_get_node_type(options) != PLIST_ARRAY) {
++            plist_free(root);
+             goto post_error;
+         }
+-
+-        const char *request_data = http_request_get_data(request, &request_datalen);
+-        plist_t req_root_node = NULL;
+-        plist_from_bin(request_data, request_datalen, &req_root_node);
+-        plist_t req_value_node = plist_dict_get_item(req_root_node, "value");
+-
+-        if (!req_value_node || !PLIST_IS_ARRAY(req_value_node)) {	  
+-            logger_log(raop->logger, LOGGER_INFO, "POST /setProperty?selectedMediaArray"
+-                   " did not provide expected plist from client");
+-            goto post_error;
+-        }
+-
+-        int count = plist_array_get_size(req_value_node);
+-        char *name = NULL;
+-        char *code = NULL;
+-        char *language_name = NULL;
+-        char *language_code = NULL;
+-        for (int i = 0; i < count; i++) {
+-            plist_t req_value_array_node = plist_array_get_item(req_value_node,i);
+-            if (!language_name) {
+-                plist_t req_value_options_name_node =  plist_dict_get_item(req_value_array_node,"MediaSelectionOptionsName");
+-                if (PLIST_IS_STRING(req_value_options_name_node)) {
+-                    plist_get_string_val(req_value_options_name_node, &name);
+-                    if (name) {
+-                        language_name = (char *) calloc(strlen(name) + 1, sizeof(char));
+-                        if (!language_name) {
+-                            printf("Memory allocation failed\n");
+-                            exit(1);
+-                        }
+-                        memcpy(language_name, name, strlen(name));
+-                        plist_mem_free(name);
+-                    }
+-                }
+-            }
+-            if (!language_code) {
+-                plist_t req_value_options_code_node =  plist_dict_get_item(req_value_array_node,"MediaSelectionOptionsUnicodeLanguageIdentifier");
+-                if (PLIST_IS_STRING(req_value_options_code_node)) {
+-                    plist_get_string_val(req_value_options_code_node, &code);
+-                    if (code) {
+-                        language_code = (char *) calloc(strlen(code) + 1, sizeof(char));
+-                        if (!language_code) {
+-                            printf("Memory allocation failed\n");
+-                            exit(1);
+-                        }
+-                        memcpy(language_code, code, strlen(code));
+-                        plist_mem_free(code);
+-                    }
+-                }
+-            }
+-            if (language_code && language_name) {
+-                break;
+-            } else {
+-                plist_free (req_value_array_node);
+-                continue;
+-            }
+-        }
+-        plist_free (req_root_node);
+-        if (language_code && language_name) {
+-            set_language_code(airplay_video, language_code, strlen(language_code));
+-            set_language_name(airplay_video, language_name, strlen(language_name));
+-            logger_log(raop->logger, LOGGER_INFO, "stored language from MediaSelectionOptions: %s \"%s\"",
+-                       get_language_code(airplay_video), get_language_name(airplay_video));
+-        }
+-        plist_mem_free(language_name);
+-        plist_mem_free(language_code);
++        uint32_t count = plist_array_get_size(options);
++        for (uint32_t i = 0; i < count; ++i) {
++            plist_t option = plist_array_get_item(options, i);
++            if (!option || plist_get_node_type(option) != PLIST_DICT) continue;
++            plist_t name = plist_dict_get_item(option, "MediaSelectionOptionsName");
++            plist_t code = plist_dict_get_item(option, "MediaSelectionOptionsUnicodeLanguageIdentifier");
++            if (!name || !code || plist_get_node_type(name) != PLIST_STRING ||
++                plist_get_node_type(code) != PLIST_STRING) continue;
++            const char *n = plist_get_string_ptr(name, NULL);
++            const char *c = plist_get_string_ptr(code, NULL);
++            if (!n || !*n || !c || !*c) continue;
++            set_language_code(airplay_video, c, strlen(c));
++            set_language_name(airplay_video, n, strlen(n));
++            break;
++        }
++        /* Array entries and their strings are owned by root. */
++        plist_free(root);
+     } else if (!strcmp(property, "reverseEndTime") ||
+@@ -495,3 +451,6 @@
+     airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
+-    assert(airplay_video);
++    if (!airplay_video) {
++        http_response_init(response, "HTTP/1.1", 409, "No Active Playlist");
++        return;
++    }
+     bool data_is_plist = false;
+@@ -794,2 +753,3 @@
+         if (pos) plist_get_real_val(pos, &seconds);
++        raop->current_video = -1; /* Never apply direct controls to a previous proxy playlist. */
+         logger_log(raop->logger, LOGGER_INFO, "Direct video request");
+@@ -999,3 +959,6 @@
+     airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
+-    assert(airplay_video);
++    if (!airplay_video) {
++        http_response_init(response, "HTTP/1.1", 404, "Not Found");
++        return;
++    }
+     if (!strcmp(url, "/master.m3u8")){
