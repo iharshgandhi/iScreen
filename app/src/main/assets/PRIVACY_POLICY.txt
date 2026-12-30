@@ -1,0 +1,69 @@
+iScreen Privacy Policy
+=======================
+
+Project website: https://harshgandhi.com
+This policy is bundled in the app and readable offline.
+
+1. No Analytics or Tracking
+---------------------------
+iScreen does not include analytics, advertising SDKs, telemetry uploads, crash
+reporting services, or user accounts. Usage data is not collected or sent to
+Harsh Gandhi.
+
+2. Local Network Operation
+--------------------------
+iScreen operates on your local network (LAN) to advertise an AirPlay receiver
+via mDNS/NSD and to accept screen mirroring, audio, photo, or cast-video
+sessions from senders on the same network.
+
+- Ask each session (default): Intended to require confirmation for each new
+  connection session.
+- Allow anyone: Any device on the same local network can connect without a
+  prompt or PIN. Do not use this mode on shared, guest, or untrusted Wi-Fi.
+- Require PIN: Requires a 4-digit PIN for each new connection. Because of an
+  existing limitation, the AirPlay 2 music receiver is disabled when Require
+  PIN is enabled.
+
+3. No Remembered Senders or Devices
+-----------------------------------
+iScreen does not maintain a persistent list of remembered or trusted sender
+devices.
+
+4. External Media URLs and Optional Proxy
+-----------------------------------------
+When a sender casts a direct or HLS video URL (rather than screen mirroring),
+this TV may contact the external host specified by that sender directly in
+order to fetch media playlists and segments.
+
+If you enable the optional Video proxy setting in Advanced settings, cast-video
+network requests are routed through the HTTP or SOCKS5 proxy host and port you
+configure. Loopback (localhost) traffic is never sent through the proxy.
+
+5. Local Diagnostics Logs (24-Hour Retention & Manual Share)
+------------------------------------------------------------
+iScreen records sanitized local diagnostic logs on this device to help
+troubleshoot discovery, connection, and playback issues.
+
+- Logs stay on this device and are never uploaded automatically.
+- Local log retention is capped at 24 hours.
+- Sharing logs happens only when you manually tap Export in the Logs screen
+  and choose a destination in the system share sheet.
+
+6. Deleting Your Data
+---------------------
+- Clear logs: Open Settings -> Logs -> Clear to delete stored diagnostic logs
+  immediately.
+- Reset discovery identity: Open Settings -> Security & Privacy -> Reset
+  discovery identity to request a new local discovery identity and restart the
+  receiver.
+- Remove all app data: Clear iScreen storage in system app settings or
+  uninstall the app. Android backup is disabled (allowBackup="false").
+
+7. Third-Party Software & Scope
+-------------------------------
+iScreen is open-source software licensed under GNU GPL v3. Bundled third-party
+notices and licenses are available offline in Settings -> Credits.
+
+This policy describes the iScreen receiver app as bundled. Senders, streaming
+services, external hosts, or user-configured proxies operate under their own
+policies and terms.

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="logs_privacy_notice">仅保留脱敏诊断日志（最近 24 小时）。不包含设备 ID、URL、网络详情及媒体标题。</string>
+    <string name="logs_empty">最近 24 小时内暂无诊断事件。</string>
+    <string name="logs_export_confirm_title">导出诊断日志？</string>
+    <string name="logs_export_confirm_message">将把最近 24 小时内的脱敏诊断事件导出为临时分享文件。不包含设备 ID、URL、网络地址及媒体标题。临时文件会在导出后不久自动删除，或在你清空日志时立即删除。</string>
+    <string name="logs_export_confirm_btn">导出</string>
+    <string name="logs_export_started">已打开分享面板，临时导出文件将于稍后自动删除。</string>
+    <string name="logs_export_no_app">此设备上没有可用于分享日志的应用。</string>
+    <string name="logs_export_empty">暂无可导出的日志。</string>
+    <string name="logs_export_failed">无法导出日志。</string>
+    <string name="logs_cleared">已清空日志和临时导出文件。</string>
+</resources>

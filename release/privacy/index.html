@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>iScreen Privacy Policy</title>
+  <style>
+    :root {
+      --bg: #f8fafb;
+      --surface: #ffffff;
+      --text: #141c24;
+      --muted: #4b5a68;
+      --border: #d7e0e7;
+      --accent: #0d6e55;
+      --callout-bg: #eef7f4;
+      --callout-border: #0d6e55;
+      --focus: #0b57d0;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b1015;
+        --surface: #121922;
+        --text: #f3f6f8;
+        --muted: #a6b4c2;
+        --border: #25313e;
+        --accent: #8cf5ca;
+        --callout-bg: #132520;
+        --callout-border: #8cf5ca;
+        --focus: #8ab4f8;
+      }
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      font-size: 1rem;
+      line-height: 1.65;
+      color: var(--text);
+      background-color: var(--bg);
+    }
+
+    .skip-link {
+      position: absolute;
+      left: 0.75rem;
+      top: -4rem;
+      padding: 0.5rem 0.9rem;
+      background: var(--surface);
+      color: var(--text);
+      border: 2px solid var(--focus);
+      border-radius: 0.375rem;
+      text-decoration: none;
+      font-weight: 600;
+      z-index: 100;
+    }
+
+    .skip-link:focus {
+      top: 0.75rem;
+      outline: none;
+    }
+
+    a {
+      color: var(--accent);
+      text-underline-offset: 0.18em;
+    }
+
+    a:focus-visible {
+      outline: 3px solid var(--focus);
+      outline-offset: 2px;
+      border-radius: 2px;
+    }
+
+    .container {
+      max-width: 48rem;
+      margin: 0 auto;
+      padding: 2rem 1.25rem 3.5rem;
+    }
+
+    header {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 1.25rem;
+      margin-bottom: 1.75rem;
+    }
+
+    h1 {
+      font-size: clamp(1.75rem, 3.5vw, 2.25rem);
+      line-height: 1.2;
+      margin: 0 0 0.5rem;
+    }
+
+    h2 {
+      font-size: 1.3rem;
+      line-height: 1.3;
+      margin: 2rem 0 0.65rem;
+    }
+
+    .meta {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+
+    .callout {
+      background: var(--callout-bg);
+      border-left: 4px solid var(--callout-border);
+      border-radius: 0 0.5rem 0.5rem 0;
+      padding: 0.9rem 1.1rem;
+      margin: 1.25rem 0;
+    }
+
+    .callout p {
+      margin: 0;
+    }
+
+    ul {
+      padding-left: 1.35rem;
+      margin: 0.5rem 0 1rem;
+    }
+
+    li + li {
+      margin-top: 0.35rem;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 1rem 0;
+      font-size: 0.95rem;
+    }
+
+    caption {
+      text-align: left;
+      font-weight: 600;
+      margin-bottom: 0.45rem;
+    }
+
+    th, td {
+      text-align: left;
+      vertical-align: top;
+      border: 1px solid var(--border);
+      padding: 0.6rem 0.7rem;
+    }
+
+    th {
+      background: var(--surface);
+      font-weight: 600;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+    }
+
+    footer {
+      margin-top: 2.5rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+
+  <div class="container">
+    <header>
+      <h1>iScreen Privacy Policy</h1>
+      <p class="meta">
+        For iScreen on Fire TV and Android TV (store package <code>com.harshgandhi.iscreen</code>; local sideload package <code>local.iscreen.tv</code>).<br>
+        Effective date: 28 Dec 2026 &middot; Proposed URL: <code>https://harshgandhi.com/iscreen/privacy/</code>
+      </p>
+    </header>
+
+    <main id="main">
+      <div class="callout" role="note">
+        <p>
+          <strong>Summary:</strong> iScreen runs on your local network to receive screen mirroring, music, photos, and compatible video on your TV. It has no accounts, no ads, no analytics, and no developer-operated servers.
+        </p>
+      </div>
+
+      <section aria-labelledby="who">
+        <h2 id="who">Developer &amp; contact</h2>
+        <p>
+          iScreen is an independent open-source app created by Harsh Gandhi. For privacy questions or project information, visit <a href="https://harshgandhi.com">https://harshgandhi.com</a>. Source code is published at <a href="https://github.com/iharshgandhi/iScreen">github.com/iharshgandhi/iScreen</a> under the GNU General Public License version 3.
+        </p>
+      </section>
+
+      <section aria-labelledby="data">
+        <h2 id="data">Information processed on your TV</h2>
+        <p>iScreen processes only what is needed to receive and play local-network casting sessions:</p>
+
+        <div class="table-wrap">
+          <table>
+            <caption>Data handling summary</caption>
+            <thead>
+              <tr>
+                <th scope="col">Category</th>
+                <th scope="col">Purpose</th>
+                <th scope="col">Where it goes</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Local network discovery</th>
+                <td>Advertises the receiver name and port on your local Wi-Fi or Ethernet network so Apple devices can find it (mDNS / AirPlay).</td>
+                <td>Local network only.</td>
+              </tr>
+              <tr>
+                <th scope="row">Session approval &amp; pairing</th>
+                <td>Stores a local pairing key on the TV. Three access choices: <strong>Ask each session</strong> (default, D-pad TV overlay <strong>Approve once / Decline</strong>, no PIN), optional <strong>Require PIN</strong> (4-digit PIN), or <strong>Allow anyone</strong> (open). Devices are never remembered.</td>
+                <td>Stays on your TV and local network.</td>
+              </tr>
+              <tr>
+                <th scope="row">Streamed media &amp; metadata</th>
+                <td>Displays or plays screen mirroring, audio, photos, track titles, and album art sent from your device.</td>
+                <td>Processed in memory during playback; not sent to the developer.</td>
+              </tr>
+              <tr>
+                <th scope="row">Direct media URLs</th>
+                <td>If your Apple device sends a direct HTTP/HTTPS video URL instead of mirroring, the TV fetches that video directly from the remote host.</td>
+                <td>Sent to the third-party host named in the URL (under that host's privacy policy).</td>
+              </tr>
+              <tr>
+                <th scope="row">Optional video proxy</th>
+                <td>If you configure an HTTP or SOCKS5 proxy in Settings, cast-video fetches route through that proxy. Loopback addresses on the TV are never proxied.</td>
+                <td>Settings stay on your TV; proxied requests go to your chosen proxy server.</td>
+              </tr>
+              <tr>
+                <th scope="row">Diagnostic logs</th>
+                <td>Records always-redacted event categories with local 24-hour expiry on access.</td>
+                <td>Kept on your TV. Manual export stages a file under <code>cache/logs</code> only when you choose <strong>Export</strong> and pick a destination in the share sheet.</td>
+              </tr>
+              <tr>
+                <th scope="row">App settings</th>
+                <td>Stores receiver name, listening room theme, display/decoder options, and optional proxy host/port.</td>
+                <td>Private app storage on your TV. Cloud backup is disabled.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section aria-labelledby="not-collected">
+        <h2 id="not-collected">What iScreen does not do</h2>
+        <ul>
+          <li>No telemetry, advertising, tracking, or crash-reporting SDKs.</li>
+          <li>No user accounts, sign-in, or cloud sync.</li>
+          <li>No remembered-device list.</li>
+          <li>No automatic upload of logs, media, photos, or viewing history.</li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="session">
+        <h2 id="session">Session controls</h2>
+        <ul>
+          <li><strong>Ask each session (default):</strong> Shows a D-pad TV overlay with <strong>Approve once / Decline</strong> for each new session (no PIN by default). Supports AirPlay 2 <em>iScreen Music</em>.</li>
+          <li><strong>Require PIN (optional):</strong> Requires a 4-digit PIN shown on the TV. Disables the separate AirPlay 2 <em>iScreen Music</em> destination.</li>
+          <li><strong>Allow anyone:</strong> Explicit open access on your local network with no prompt and no PIN. Supports AirPlay 2 <em>iScreen Music</em>.</li>
+          <li><strong>No remembered devices:</strong> Approval applies only to the current session. Leaving iScreen stops the receiver.</li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="third-party">
+        <h2 id="third-party">Third-party hosts &amp; proxies</h2>
+        <p>
+          When an Apple device sends a direct media URL, your TV connects directly to that external host (or through your configured HTTP or SOCKS5 proxy). That host may see your TV's IP address, the requested URL, and standard HTTP headers. iScreen does not control those third-party services or user-configured proxy servers.
+        </p>
+      </section>
+
+      <section aria-labelledby="retention">
+        <h2 id="retention">Retention &amp; deletion</h2>
+        <p>
+          Diagnostic logs store only redacted event categories and expire locally after 24 hours on access. You can clear them anytime in <strong>Settings &rarr; Logs &rarr; Clear</strong>. Clearing app storage or uninstalling iScreen deletes all local preferences, pairing keys, and logs on the TV.
+        </p>
+        <p>
+          If you manually export logs, a temporary copy is written under <code>cache/logs</code> and shared only to the app or recipient you choose; that recipient handles the copy under its own terms.
+        </p>
+      </section>
+
+      <section aria-labelledby="changes">
+        <h2 id="changes">Changes to this policy</h2>
+        <p>
+          Updates to this policy will be posted at its published URL with an updated effective date.
+        </p>
+      </section>
+    </main>
+
+    <footer>
+      <p>
+        Effective 28 Dec 2026 &middot; Contact: <a href="https://harshgandhi.com">https://harshgandhi.com</a>
+      </p>
+      <p>
+        AirPlay, Apple, iPhone, iPad, and Mac are trademarks of Apple Inc. Amazon, Fire TV, and Fire TV Stick are trademarks of Amazon.com, Inc. or its affiliates. Android TV and Google Play are trademarks of Google LLC. iScreen is independent and not affiliated with or endorsed by those companies.
+      </p>
+    </footer>
+  </div>
+</body>
+</html>

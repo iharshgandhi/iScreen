@@ -34,6 +34,8 @@ typedef struct {
     jmethodID on_video_playback_info;
     jmethodID on_video_playlist_remove;
     jmethodID on_photo;
+    jmethodID on_access_request;
+    jmethodID on_access_closed;
     int h265_enabled;
     int require_pin;
     char *registered_keys[16];

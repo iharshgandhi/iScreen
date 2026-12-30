@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Settings categories -->
+    <string name="cat_appearance">Appearance</string>
+    <string name="cat_server">Server</string>
+    <string name="cat_security_privacy">Security &amp; Privacy</string>
+    <string name="cat_display">Display</string>
+    <string name="cat_advanced">Advanced</string>
+    <string name="cat_developer">Developer</string>
+    <string name="cat_credits">Credits</string>
+
+    <!-- Common TV labels & accessibility -->
+    <string name="cd_back">Back</string>
+    <string name="cd_selected">Selected</string>
+    <string name="cd_decrease">Decrease %1$s</string>
+    <string name="cd_increase">Increase %1$s</string>
+
+    <!-- Appearance theme labels -->
+    <string name="theme_sunday_tapes">Sunday Tapes</string>
+    <string name="theme_moonlight_hifi">Moonlight Hi-Fi</string>
+    <string name="theme_sunroom">Sunroom</string>
+    <string name="theme_phosphor">Phosphor</string>
+
+    <!-- Settings section groups -->
+    <string name="group_screen_mirroring">Screen &amp; Mirroring</string>
+    <string name="group_audio_playback">Audio Playback</string>
+    <string name="group_network_stream">Network &amp; Stream</string>
+    <string name="group_proxy">Proxy</string>
+    <string name="group_audio_codecs">Audio Codecs</string>
+    <string name="group_decoder_frame_pacing">Decoder &amp; Frame Pacing</string>
+    <string name="group_audio_timing">Audio Timing</string>
+    <string name="group_diagnostics">Diagnostics</string>
+
+    <!-- Friendly replacements for raw MediaFormat.* developer labels -->
+    <string name="setting_dev_enforce_sdr_label">Limit video to SDR</string>
+    <string name="setting_dev_allow_frame_drop_label">Allow decoder frame dropping</string>
+    <string name="setting_dev_realtime_priority_label">Real-time decoder priority</string>
+    <string name="setting_dev_operating_rate_label">Maximum decoder operating rate</string>
+
+    <!-- Security & Privacy -->
+    <string name="section_access_control">Access control</string>
+    <string name="section_identity_and_policy">Identity &amp; Privacy</string>
+    <string name="setting_access_mode_summary">Access mode</string>
+    <string name="setting_access_mode_summary_desc">Manage who can connect in Security &amp; Privacy</string>
+
+    <string name="access_mode_ask_title">Ask each session</string>
+    <string name="access_mode_ask_desc">Default mode. Ask before accepting each new session. No devices are remembered.</string>
+
+    <string name="access_mode_allow_anyone_title">Allow anyone</string>
+    <string name="access_mode_allow_anyone_desc">Any device on your local network can connect without a prompt or PIN.</string>
+    <string name="access_mode_allow_anyone_warning">Warning: Allow anyone lets any device on this LAN connect. Do not use on shared, guest, or untrusted Wi-Fi.</string>
+
+    <string name="access_mode_pin_title">Require PIN</string>
+    <string name="access_mode_pin_desc">Require a 4-digit PIN for mirroring. Separate Music and unpaired photo and video connections are unavailable.</string>
+    <string name="access_mode_pin_warning">Limitation: AirPlay 2 music receiver is disabled while Require PIN is enabled.</string>
+
+    <string name="access_mode_no_remembered">No remembered devices: iScreen does not store a list of trusted senders.</string>
+    <string name="access_mode_restart_note">Changing access mode restarts the receiver to avoid leaving an open session.</string>
+
+    <string name="dialog_allow_anyone_title">Allow anyone on this LAN?</string>
+    <string name="dialog_allow_anyone_body">Anyone connected to the same Wi-Fi or local network will be able to cast or mirror to this TV without asking or entering a PIN. Avoid this mode on shared, hotel, dorm, or public networks.\n\nThe receiver will restart when you confirm.</string>
+    <string name="btn_enable_allow_anyone">Allow anyone</string>
+
+    <!-- Reset discovery identity -->
+    <string name="setting_reset_identity_title">Reset discovery identity</string>
+    <string name="setting_reset_identity_desc">Request a new local discovery identity and restart the receiver.</string>
+    <string name="dialog_reset_identity_title">Reset discovery identity?</string>
+    <string name="dialog_reset_identity_body">This requests a reset of this receiver\'s local discovery identity and restarts the AirPlay receiver. Any active session will be disconnected.</string>
+    <string name="btn_reset_identity">Reset</string>
+    <string name="reset_identity_done">Discovery identity reset requested. Receiver restarted.</string>
+    <string name="reset_identity_done_stopped">Discovery identity reset requested. Changes apply next time the receiver starts.</string>
+
+    <!-- Offline Privacy Policy -->
+    <string name="setting_privacy_policy_title">Privacy policy</string>
+    <string name="setting_privacy_policy_desc">Read the offline privacy policy (no analytics, local network, logs, deletion, harshgandhi.com).</string>
+    <string name="asset_privacy_policy">PRIVACY_POLICY.txt</string>
+    <string name="viewer_loading">Loading…</string>
+    <string name="viewer_load_error">Unable to open bundled document offline.</string>
+    <string name="viewer_scroll_hint">Use D-pad Up/Down to scroll · Back to return</string>
+
+    <!-- Credits & Offline Notices -->
+    <string name="credit_app_title">iScreen</string>
+    <string name="credit_app_body">Created by Harsh Gandhi · harshgandhi.com</string>
+    <string name="credit_license_title">License (GPLv3)</string>
+    <string name="credit_license_body">Redistribute or modify under GNU GPL v3. Provided WITHOUT ANY WARRANTY. Source repository: github.com/iharshgandhi/iScreen. Full license text is bundled below for offline reading.</string>
+    <string name="credit_native_title">Native &amp; Protocol</string>
+    <string name="credit_native_body">UxPlay, libplist, OpenSSL, openssl-cmake, ALAC, llhttp, csrp, jsmn, PlayFair.</string>
+    <string name="credit_app_libs_title">App &amp; Libraries</string>
+    <string name="credit_app_libs_body">Kotlin, coroutines, AndroidX (Compose, Media3), Hilt, OkHttp, dd-plist.</string>
+    <string name="credit_trademarks_title">Trademarks</string>
+    <string name="credit_trademarks_body">AirPlay is a trademark of Apple Inc. Fire TV is a trademark of Amazon. All third-party trademarks belong to their respective owners. Harsh Gandhi claims no rights in them. No endorsement is implied.</string>
+
+    <string name="section_bundled_licenses">Bundled Licenses &amp; Notices (Offline)</string>
+    <string name="license_doc_notices_title">Third-Party Notices</string>
+    <string name="license_doc_notices_subtitle">THIRD_PARTY_NOTICES.md</string>
+    <string name="license_doc_gpl3_title">GNU General Public License v3</string>
+    <string name="license_doc_gpl3_subtitle">licenses/GPL-3.0.txt</string>
+    <string name="license_doc_lgpl21_title">GNU Lesser General Public License v2.1</string>
+    <string name="license_doc_lgpl21_subtitle">licenses/LGPL-2.1.txt</string>
+    <string name="license_doc_apache2_title">Apache License 2.0</string>
+    <string name="license_doc_apache2_subtitle">licenses/Apache-2.0.txt</string>
+    <string name="license_doc_llhttp_title">llhttp (MIT License)</string>
+    <string name="license_doc_llhttp_subtitle">licenses/llhttp.txt</string>
+    <string name="license_doc_csrp_title">csrp (MIT License)</string>
+    <string name="license_doc_csrp_subtitle">licenses/csrp.txt</string>
+    <string name="license_doc_jsmn_title">jsmn (MIT License)</string>
+    <string name="license_doc_jsmn_subtitle">licenses/jsmn.txt</string>
+    <string name="license_doc_openssl_cmake_title">openssl-cmake (MIT License)</string>
+    <string name="license_doc_openssl_cmake_subtitle">licenses/openssl-cmake.txt</string>
+</resources>

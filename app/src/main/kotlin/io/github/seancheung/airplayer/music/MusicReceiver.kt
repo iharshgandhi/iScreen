@@ -1,6 +1,7 @@
 package io.github.seancheung.airplayer.music
 
 import com.dd.plist.*
+import io.github.seancheung.airplayer.security.ReceiverAccess
 import java.io.Closeable
 import java.io.EOFException
 import java.net.ServerSocket
@@ -18,10 +19,12 @@ internal class MusicReceiver(
     private val onMetadata: ((ByteArray) -> Unit)? = null,
     private val onCoverArt: ((ByteArray) -> Unit)? = null,
     private val onProgress: ((Long, Long, Long) -> Unit)? = null,
-    private val onDacpId: ((String, String) -> Unit)? = null
+    private val onDacpId: ((String, String) -> Unit)? = null,
+    private val requestAccess: (peer: String, connection: Long) -> Boolean = ReceiverAccess::request,
+    private val closeAccess: (connection: Long) -> Unit = ReceiverAccess::close
 ) : Closeable {
     private val listener = ServerSocket(0, 4)
-    private val clients = mutableSetOf<Socket>()
+    private val clients = mutableMapOf<Socket, Long>()
     private val playing = AtomicBoolean()
     private val minValidGeneration = AtomicLong()
     @Volatile private var volume = 0f
@@ -42,11 +45,12 @@ internal class MusicReceiver(
                         socket.close()
                     } else {
                         val acceptedGeneration = minValidGeneration.get()
-                        clients.add(socket)
+                        val connectionId = nextConnectionId()
+                        clients[socket] = connectionId
                         val active = clients.size
                         log("AirPlay 2 connection accepted (active=$active)")
                         thread(name = "AirPlay2-control", isDaemon = true) {
-                            try { socket.use { session(it, acceptedGeneration) } }
+                            try { socket.use { session(it, acceptedGeneration, connectionId) } }
                             catch (_: EOFException) { }
                             catch (e: Exception) {
                                 if (!listener.isClosed) log("AirPlay 2 session error: ${e.javaClass.simpleName}")
@@ -62,12 +66,15 @@ internal class MusicReceiver(
         }
     }
 
-    private fun session(socket: Socket, sessionGen: Long) {
+    private fun session(socket: Socket, sessionGen: Long, connectionId: Long) {
         socket.soTimeout = 15000
         fun isSessionCurrent() = sessionGen == minValidGeneration.get()
+        val peer = socket.inetAddress?.hostAddress?.takeIf { it.isNotBlank() } ?: "Unknown device"
         val wire = MusicWire(socket)
         var pairing: PairSetup? = null
         var authenticated = false
+        var accessRequested = false
+        var accessGranted = false
         var stream: MusicStream? = null
         var sink: MusicSink? = null
         var clockReady = false
@@ -76,10 +83,34 @@ internal class MusicReceiver(
         var lastDacpId = ""
         var lastActiveRemote = ""
         var forwardedSessionState = false
+
+        fun ensureAccess(): Boolean {
+            if (accessGranted) return true
+            if (!isSessionCurrent() || socket.isClosed || listener.isClosed) return false
+            accessRequested = true
+            val allowed = requestAccess(peer, connectionId)
+            if (!allowed || !isSessionCurrent() || socket.isClosed || listener.isClosed) return false
+            accessGranted = true
+            return true
+        }
+
         try {
             while (!socket.isClosed) {
                 val r = wire.request()
-                if (authenticated) {
+                val requiresAccess = authenticated && when {
+                    r.method == "SETUP" -> true
+                    r.method == "RECORD" -> true
+                    r.method == "POST" && r.path == "/feedback" -> true
+                    r.method == "GET_PARAMETER" -> true
+                    r.method == "SET_PARAMETER" -> true
+                    else -> false
+                }
+                if (requiresAccess && !ensureAccess()) {
+                    log("AirPlay 2 access denied")
+                    wire.reply(r, status = "403 Forbidden")
+                    return
+                }
+                if (authenticated && accessGranted && r.method != "TEARDOWN") {
                     val reqDacpId = r.headers["dacp-id"]?.trim()?.take(MAX_HEADER_LEN).orEmpty()
                     val reqActiveRemote = r.headers["active-remote"]?.trim()?.take(MAX_HEADER_LEN).orEmpty()
                     if ((reqDacpId.isNotEmpty() || reqActiveRemote.isNotEmpty()) &&
@@ -323,10 +354,14 @@ internal class MusicReceiver(
                 }
             }
         } finally {
-            try { if (stream != null) stream.close() else sink?.close() }
-            finally {
-                if (ownsOutput) playing.set(false)
-                if ((ownsOutput || forwardedSessionState) && isSessionCurrent()) onSessionEnded?.invoke()
+            try {
+                try { if (stream != null) stream.close() else sink?.close() }
+                finally {
+                    if (ownsOutput) playing.set(false)
+                    if (accessGranted && (ownsOutput || forwardedSessionState) && isSessionCurrent()) onSessionEnded?.invoke()
+                }
+            } finally {
+                if (accessRequested) closeAccess(connectionId)
             }
         }
     }
@@ -338,15 +373,22 @@ internal class MusicReceiver(
     fun stopActiveSession() {
         val snapshot = synchronized(clients) {
             minValidGeneration.incrementAndGet()
-            clients.toList()
+            clients.entries.map { it.key to it.value }
         }
-        snapshot.forEach { runCatching { it.close() } }
+        snapshot.forEach { (socket, connectionId) ->
+            runCatching { closeAccess(connectionId) }
+            runCatching { socket.close() }
+        }
     }
 
     override fun close() {
         minValidGeneration.incrementAndGet()
         listener.close()
-        synchronized(clients) { clients.forEach(Socket::close) }
+        val snapshot = synchronized(clients) { clients.entries.map { it.key to it.value } }
+        snapshot.forEach { (socket, connectionId) ->
+            runCatching { closeAccess(connectionId) }
+            runCatching { socket.close() }
+        }
     }
 
     private fun NSDictionary.numOrNull(key: String) = (objectForKey(key) as? NSNumber)?.intValue()
@@ -357,6 +399,10 @@ internal class MusicReceiver(
     private fun plist(vararg items: Pair<String, Any>) = BinaryPropertyListWriter.writeToArray(dictionary(*items))
 
     companion object {
+        private val connectionIds = AtomicLong(0L)
+        internal fun nextConnectionId(): Long =
+            connectionIds.updateAndGet { if (it <= Long.MIN_VALUE + 1L) -1L else it - 1L }
+
         private const val PUBLIC_METHODS = "GET, POST, OPTIONS, SETUP, RECORD, GET_PARAMETER, SET_PARAMETER, TEARDOWN"
         private const val MAX_HEADER_LEN = 128
         private const val MAX_TEXT_PARAM_BYTES = 4096

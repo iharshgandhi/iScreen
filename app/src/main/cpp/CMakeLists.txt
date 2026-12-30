@@ -43,11 +43,36 @@ execute_process(
     WORKING_DIRECTORY "${UXPLAY_BUILD}"
     COMMAND_ERROR_IS_FATAL ANY
 )
+set(ISCREEN_ACCESS "${CMAKE_CURRENT_SOURCE_DIR}/patches/iscreen-access.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ISCREEN_ACCESS}")
+execute_process(
+    COMMAND "${UXPLAY_PATCH}" -p1 --batch --input "${ISCREEN_ACCESS}"
+    WORKING_DIRECTORY "${UXPLAY_BUILD}"
+    COMMAND_ERROR_IS_FATAL ANY
+)
 configure_file(iscreen_text_play.h "${UXPLAY_LIB}/iscreen_text_play.h" COPYONLY)
 
 # ---------- OpenSSL (built from source via openssl-cmake) ----------
 set(BUILD_OPENSSL ON CACHE BOOL "" FORCE)
-set(OPENSSL_BUILD_VERSION "3.4.4" CACHE STRING "" FORCE)
+set(OPENSSL_BUILD_VERSION "3.5.10" CACHE STRING "" FORCE)
+set(OPENSSL_BUILD_HASH "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03")
+# Keep the pinned submodule unchanged. Use the official release or a verified
+# offline archive, with the same digest enforced by ExternalProject for both.
+set(OPENSSL_ARCHIVE "openssl-${OPENSSL_BUILD_VERSION}.tar.gz")
+set(OPENSSL_SOURCE "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_BUILD_VERSION}/${OPENSSL_ARCHIVE}")
+if(DEFINED ENV{ISCREEN_OPENSSL_DIR})
+    set(OPENSSL_SOURCE "$ENV{ISCREEN_OPENSSL_DIR}/${OPENSSL_ARCHIVE}")
+endif()
+set(OPENSSL_WRAPPER "${CMAKE_CURRENT_SOURCE_DIR}/third_party/openssl-cmake/cmake/BuildOpenSSL.cmake")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${OPENSSL_WRAPPER}")
+file(READ "${OPENSSL_WRAPPER}" wrapper)
+string(REPLACE "https://mirror.viaduck.org/openssl/openssl-\${OPENSSL_BUILD_VERSION}.tar.gz"
+    "\"\${OPENSSL_SOURCE}\"" verified_wrapper "${wrapper}")
+if(verified_wrapper STREQUAL wrapper)
+    message(FATAL_ERROR "Unexpected OpenSSL wrapper URL. Review the source and checksum.")
+endif()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/verified/BuildOpenSSL.cmake" "${verified_wrapper}")
+list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_BINARY_DIR}/verified")
 set(CROSS_ANDROID ON CACHE BOOL "" FORCE)
 set(FORWARD_ANDROID_NDK_ROOT "${ANDROID_NDK}" CACHE STRING "" FORCE)
 # AGP sets ANDROID_PLATFORM to the app's minimum API for the NDK.

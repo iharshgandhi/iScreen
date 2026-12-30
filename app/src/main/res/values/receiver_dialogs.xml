@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- First-run local network consent -->
+    <string name="receiver_consent_title">Enable local network receiver?</string>
+    <string name="receiver_consent_subtitle">Review how iScreen uses your local network before starting.</string>
+    <string name="receiver_consent_discoverability_title">Local network discoverability</string>
+    <string name="receiver_consent_discoverability_body">Advertises this device on your local network so AirPlay senders can find it.</string>
+    <string name="receiver_consent_direct_fetch_title">Direct media fetch</string>
+    <string name="receiver_consent_direct_fetch_body">Cast video and audio streams are fetched directly from the source URL or your configured proxy.</string>
+    <string name="receiver_consent_privacy_title">Offline privacy summary</string>
+    <string name="receiver_consent_privacy_body">No cloud account, telemetry, or device remembering. Only your consent to enable the receiver is saved on this device.</string>
+    <string name="receiver_consent_approval_mode">Default approval mode: Ask each session</string>
+    <string name="receiver_consent_enable">Enable receiver</string>
+    <string name="receiver_consent_exit">Exit</string>
+
+    <!-- Per-session connection approval overlay -->
+    <string name="receiver_approval_title">Allow AirPlay session?</string>
+    <string name="receiver_approval_peer_message">%1$s wants to connect to this receiver for this session only.</string>
+    <string name="receiver_approval_unknown_peer">An unknown device</string>
+    <string name="receiver_approval_hint">This device is not remembered. Pressing Back or letting the request time out declines the connection.</string>
+    <string name="receiver_approval_allow_once">Allow once</string>
+    <string name="receiver_approval_decline">Decline</string>
+</resources>

@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.view.Surface
@@ -18,14 +20,21 @@ import io.github.seancheung.airplayer.service.AirPlayService.DiagnosticsStage
 import io.github.seancheung.airplayer.service.AirPlayService.ServerState
 import androidx.media3.exoplayer.ExoPlayer
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import javax.inject.Inject
+
+enum class LogNotice {
+    EXPORT_STARTED,
+    NO_SHARE_APP,
+    EXPORT_EMPTY,
+    EXPORT_FAILED,
+    CLEARED,
+}
 
 data class DebugInfo(
     val videoCodec: String = "",
@@ -224,13 +233,22 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
     // logs
     private val _logs = MutableStateFlow<List<String>>(emptyList())
     val logs: StateFlow<List<String>> = _logs.asStateFlow()
+    private val _showExportConfirmation = MutableStateFlow(false)
+    val showExportConfirmation: StateFlow<Boolean> = _showExportConfirmation.asStateFlow()
+    private val _logNotice = MutableStateFlow<LogNotice?>(null)
+    val logNotice: StateFlow<LogNotice?> = _logNotice.asStateFlow()
     // Restore, append, clear and export run in order on a single I/O worker.
     // Native media callbacks never touch disk or wait for a log reader.
     private val history = PlaybackLog(logFile)
-    private val clock by lazy { SimpleDateFormat("HH:mm:ss.SSS", Locale.US) }
+    private val exportStore = LogExportStore(app.cacheDir)
+    private var exportCleanupJob: Job? = null
 
     init {
-        logWorker.execute { _logs.value = history.load() }
+        logWorker.execute {
+            val now = System.currentTimeMillis()
+            exportStore.purgeExpired(now)
+            _logs.value = history.load(now)
+        }
         if (!prefs.contains(Prefs.H265_ENABLED)) {
             viewModelScope.launch {
                 val supported = withContext(Dispatchers.Default) { Prefs.DEF_H265_ENABLED }
@@ -242,37 +260,114 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
     fun addLog(msg: String) {
         val now = System.currentTimeMillis()
         logWorker.execute {
-            history.append("${clock.format(Date(now))} $msg")
-            if (_logs.subscriptionCount.value > 0) _logs.value = history.snapshot()
+            val accepted = history.append(msg, now)
+            if (accepted && _logs.subscriptionCount.value > 0) {
+                _logs.value = history.snapshot(now)
+            }
         }
     }
 
     fun refreshLogs() {
-        logWorker.execute { _logs.value = history.snapshot() }
-    }
-
-    fun clearLogs() {
+        val now = System.currentTimeMillis()
         logWorker.execute {
-            history.clear()
-            _logs.value = emptyList()
+            exportStore.purgeExpired(now)
+            _logs.value = history.snapshot(now)
         }
     }
 
-    fun exportLogs() {
-        val ctx = getApplication<Application>()
+    fun clearLogs() {
+        exportCleanupJob?.cancel()
+        exportCleanupJob = null
+        _showExportConfirmation.value = false
         logWorker.execute {
-            val file = File(ctx.cacheDir, "airplay_logs.txt")
-            if (runCatching { file.writeText(history.snapshot().joinToString("\n")) }.isFailure) return@execute
-            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+            history.clear()
+            exportStore.purgeAll()
+            _logs.value = emptyList()
+            _logNotice.value = LogNotice.CLEARED
+        }
+    }
+
+    /** Opens explicit confirmation before writing or sharing redacted logs. */
+    fun exportLogs() {
+        val now = System.currentTimeMillis()
+        logWorker.execute {
+            val entries = history.snapshotEntries(now)
+            _logs.value = entries.map(PlaybackLogPolicy::formatEntry)
+            if (entries.isEmpty()) {
+                _showExportConfirmation.value = false
+                _logNotice.value = LogNotice.EXPORT_EMPTY
+            } else {
+                _logNotice.value = null
+                _showExportConfirmation.value = true
+            }
+        }
+    }
+
+    fun dismissExportConfirmation() {
+        _showExportConfirmation.value = false
+    }
+
+    fun dismissLogNotice() {
+        _logNotice.value = null
+    }
+
+    /** Writes redacted logs strictly under cache/logs and launches the share chooser. */
+    fun confirmExportLogs() {
+        _showExportConfirmation.value = false
+        val ctx = getApplication<Application>()
+        val now = System.currentTimeMillis()
+        logWorker.execute {
+            val entries = history.snapshotEntries(now)
+            _logs.value = entries.map(PlaybackLogPolicy::formatEntry)
+            if (entries.isEmpty()) {
+                _logNotice.value = LogNotice.EXPORT_EMPTY
+                return@execute
+            }
+            val file = exportStore.writeExport(entries, now)
+            if (file == null) {
+                _logNotice.value = LogNotice.EXPORT_FAILED
+                return@execute
+            }
+            val uri = runCatching {
+                FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+            }.getOrNull()
+            if (uri == null) {
+                exportStore.delete(file)
+                _logNotice.value = LogNotice.EXPORT_FAILED
+                return@execute
+            }
+            val title = ctx.getString(io.github.seancheung.airplayer.R.string.export_logs_chooser_title)
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri(title, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            viewModelScope.launch {
-                val title = ctx.getString(io.github.seancheung.airplayer.R.string.export_logs_chooser_title)
-                ctx.startActivity(Intent.createChooser(intent, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                val chooser = Intent.createChooser(intent, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                try {
+                    ctx.startActivity(chooser)
+                    _logNotice.value = LogNotice.EXPORT_STARTED
+                    scheduleExportCleanup()
+                } catch (_: ActivityNotFoundException) {
+                    logWorker.execute { exportStore.delete(file) }
+                    _logNotice.value = LogNotice.NO_SHARE_APP
+                } catch (_: SecurityException) {
+                    logWorker.execute { exportStore.delete(file) }
+                    _logNotice.value = LogNotice.EXPORT_FAILED
+                } catch (_: Exception) {
+                    logWorker.execute { exportStore.delete(file) }
+                    _logNotice.value = LogNotice.EXPORT_FAILED
+                }
             }
+        }
+    }
+
+    private fun scheduleExportCleanup() {
+        exportCleanupJob?.cancel()
+        exportCleanupJob = viewModelScope.launch {
+            delay(LogExportStore.EXPORT_RETENTION_MS)
+            logWorker.execute { exportStore.purgeExpired(System.currentTimeMillis()) }
         }
     }
 

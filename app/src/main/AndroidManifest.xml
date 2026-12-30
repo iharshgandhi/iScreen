@@ -6,12 +6,30 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
+    <!--
+        Keep leanback optional so Fire TV devices remain selectable in Amazon Appstore
+        and sideload testing works across TV devices that omit android.software.leanback.
+        If distributing a separate Google Play TV-only build, override required="true"
+        in a store-specific product flavor manifest rather than in main/release.
+    -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.faketouch" android:required="false" />
+    <!--
+        ACCESS_WIFI_STATE and CHANGE_WIFI_MULTICAST_STATE otherwise imply a required
+        Wi-Fi hardware feature; mark it optional so Ethernet-only TV devices are supported.
+    -->
+    <uses-feature android:name="android.hardware.wifi" android:required="false" />
 
+    <!--
+        Preserve global cleartext HTTP permission for dynamically approved local/LAN
+        addresses (e.g., loopback AirPlay/HLS proxy streams and approved local endpoints).
+        Application-layer URL and host restrictions are implemented separately.
+    -->
     <application
         android:name=".AirPlayApp"
         android:allowBackup="false"
+        android:isGame="false"
         android:usesCleartextTraffic="true"
         android:icon="@drawable/launcher"
         android:roundIcon="@drawable/launcher"
@@ -20,11 +38,13 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.AirPlayer">
 
+        <!-- Exported launcher activity: keep both LAUNCHER (Fire TV/sideload) and LEANBACK_LAUNCHER (Android TV). -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:icon="@drawable/launcher"
             android:banner="@drawable/launcher_banner"
+            android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:launchMode="singleTop">
             <intent-filter android:icon="@drawable/launcher">
@@ -34,10 +54,12 @@
             </intent-filter>
         </activity>
 
+        <!-- Internal bound service only; not exported to other apps. -->
         <service
             android:name=".service.AirPlayService"
             android:exported="false" />
 
+        <!-- Scoped FileProvider for cache log exports; temporary URI read grants only. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

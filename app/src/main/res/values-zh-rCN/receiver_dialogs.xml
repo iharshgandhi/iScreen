@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 首次启动局域网许可 -->
+    <string name="receiver_consent_title">启用局域网接收器？</string>
+    <string name="receiver_consent_subtitle">启动前请了解 iScreen 如何使用您的局域网。</string>
+    <string name="receiver_consent_discoverability_title">局域网发现</string>
+    <string name="receiver_consent_discoverability_body">在局域网内广播此设备，以便 AirPlay 发送端发现并连接。</string>
+    <string name="receiver_consent_direct_fetch_title">媒体直连拉取</string>
+    <string name="receiver_consent_direct_fetch_body">投屏音视频流将直接从源地址或您配置的代理获取，不经过第三方中转服务器。</string>
+    <string name="receiver_consent_privacy_title">离线隐私说明</string>
+    <string name="receiver_consent_privacy_body">无云端账号、无统计上报、不记住任何设备。本机仅保存您启用接收器的确认状态。</string>
+    <string name="receiver_consent_approval_mode">默认验证模式：每次会话询问</string>
+    <string name="receiver_consent_enable">启用接收器</string>
+    <string name="receiver_consent_exit">退出</string>
+
+    <!-- 单次会话连接审批叠层 -->
+    <string name="receiver_approval_title">允许此次 AirPlay 会话？</string>
+    <string name="receiver_approval_peer_message">%1$s 请求连接此接收器（仅限本次会话）。</string>
+    <string name="receiver_approval_unknown_peer">未知设备</string>
+    <string name="receiver_approval_hint">本机不会记住此设备。按返回键或请求超时将自动拒绝连接。</string>
+    <string name="receiver_approval_allow_once">仅允许本次</string>
+    <string name="receiver_approval_decline">拒绝</string>
+</resources>

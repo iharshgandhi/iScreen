@@ -10,7 +10,7 @@ plist=$cpp/third_party/libplist
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cp -R "$cpp/third_party/UxPlay/lib" "$tmp/"
-for patchfile in uxplay-1.73.7-receiver-fixes iscreen-media iscreen-mirror iscreen-property; do
+for patchfile in uxplay-1.73.7-receiver-fixes iscreen-media iscreen-mirror iscreen-property iscreen-access; do
     patch -d "$tmp" -p1 --batch -s < "$cpp/patches/$patchfile.patch"
 done
 media_flags=(

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="logs_privacy_notice">Redacted diagnostics only (last 24h). Device IDs, URLs, network details, and media titles are excluded.</string>
+    <string name="logs_empty">No diagnostic events in the last 24 hours.</string>
+    <string name="logs_export_confirm_title">Export diagnostic logs?</string>
+    <string name="logs_export_confirm_message">This exports redacted diagnostic events from the last 24 hours to a temporary share file. Device IDs, URLs, network addresses, and media titles are excluded. The temporary file is removed shortly after export or immediately when you clear logs.</string>
+    <string name="logs_export_confirm_btn">Export</string>
+    <string name="logs_export_started">Share sheet opened. Temporary export file will be removed shortly.</string>
+    <string name="logs_export_no_app">No app is available on this device to share logs.</string>
+    <string name="logs_export_empty">There are no logs to export.</string>
+    <string name="logs_export_failed">Could not export logs.</string>
+    <string name="logs_cleared">Logs and temporary export files cleared.</string>
+</resources>

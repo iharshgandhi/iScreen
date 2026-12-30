@@ -1,6 +1,6 @@
-# iScreen for Fire TV
+# iScreen for Fire TV and Android TV
 
-Created by [Harsh Gandhi](https://harshgandhi.com). iScreen receives screen mirroring, music, photos and compatible video from devices on the same network. It targets Fire TV Stick Lite running Fire OS 7.
+Created by [Harsh Gandhi](https://harshgandhi.com). iScreen receives screen mirroring, music, photos and compatible video from devices on the same network. It targets Fire TV and Android TV (API 26–35).
 
 ## Listening rooms
 
@@ -17,14 +17,18 @@ Choose a room in **Settings → Appearance**. These screenshots were captured on
 ## Connect
 
 1. Open iScreen on the TV and keep it visible. Connect the sender to the same trusted network.
-2. Select **iScreen** for screen mirroring, photos or supported video. With PIN protection off, **iScreen Music** also appears as an audio-only destination.
-3. Use **Settings → Server** to enable a PIN. The default is off. Leaving the app stops reception.
+2. Select **iScreen** for mirroring, photos or supported video, or **iScreen Music** for audio-only playback.
+3. Choose connection access in **Settings → Security & Privacy** (no remembered devices): **Ask each session** (default — D-pad TV overlay **Approve once / Decline**, no PIN), optional **Require PIN** (4-digit PIN; disables **iScreen Music**), or **Allow anyone** (explicit open). Leaving the app stops reception.
 
-Protected content is unsupported. Playback depends on the sender, codecs and network. Direct media URLs can make the TV contact external hosts.
+Protected content is unsupported. Playback depends on the sender, codecs and network. Direct media URLs from an Apple sender can make the TV contact external hosts (optionally via a user-configured HTTP or SOCKS5 proxy; loopback is never proxied). Diagnostic logs store always-redacted event categories with local 24-hour expiry on access and manual export cached under `cache/logs`.
+
+See [release/](release/README.md) for the `0.0.23` QA matrix, store submission notes, privacy worksheet, migration guide, CI signing secret names, and static privacy policy (`release/privacy/index.html`, proposed for `https://harshgandhi.com/iscreen/privacy/`).
 
 ## Build and test
 
-Use Linux or WSL with JDK 21, Android SDK 35, NDK 27.0.12077973 and CMake 3.22.1. Install make, Perl, Python 3, patch and a C compiler. Clone inside Linux to preserve native patch line endings.
+Use Linux or WSL with JDK 21, Android SDK 35 (`targetSdk 35`), NDK 28.2.13676358 and CMake 3.22.1. Install make, Perl, Python 3, patch and a C compiler. Clone inside Linux to preserve native patch line endings.
+
+Version `0.0.23` (`versionCode = 23`, tag `v0.0.23`) builds both ARM ABIs (`armeabi-v7a`, `arm64-v8a`), with store package `com.harshgandhi.iscreen` and sideload `tv` package `local.iscreen.tv`. Signed release tags do not publish to stores automatically.
 
 ```bash
 git clone --recurse-submodules https://github.com/iharshgandhi/iScreen.git
@@ -33,7 +37,7 @@ bash app/src/test/cpp/run.sh
 bash gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleTv
 ```
 
-The `tv` variant uses a development key. For local testing, install `app/build/outputs/apk/tv/app-tv.apk` with `adb install -r` on a compatible Fire TV Stick.
+The `tv` variant uses a development key (`local.iscreen.tv`). For local testing, install the built `tv` APK with `adb install -r` on a compatible Fire TV or Android TV device. Store builds use `com.harshgandhi.iscreen` and cannot upgrade in place over `local.iscreen.tv`; see [release/ownership-license-migration.md](release/ownership-license-migration.md).
 
 ## License and origin
 
@@ -41,4 +45,4 @@ This is a modified version of [AirPlayer by seancheung](https://github.com/seanc
 
 See [credits and third-party notices](app/src/main/assets/THIRD_PARTY_NOTICES.md) and **Settings → Credits**. Before distributing binaries, provide the complete corresponding source for that exact build, verify dependency notices and check distribution terms.
 
-AirPlay is a trademark of Apple Inc. Fire TV and Fire TV Stick are trademarks of Amazon.com, Inc. or its affiliates. All third-party trademarks belong to their respective owners. Harsh Gandhi claims no rights in them. This independent project has no affiliation with or endorsement from Apple or Amazon.
+AirPlay is a trademark of Apple Inc. Fire TV and Fire TV Stick are trademarks of Amazon.com, Inc. or its affiliates. Android TV and Google Play are trademarks of Google LLC. All third-party trademarks belong to their respective owners. Harsh Gandhi claims no rights in them. This independent project has no affiliation with or endorsement from Apple, Amazon or Google.

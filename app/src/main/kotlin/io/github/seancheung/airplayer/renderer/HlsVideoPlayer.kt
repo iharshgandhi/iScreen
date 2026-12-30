@@ -11,7 +11,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -19,19 +18,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.OkHttpClient
-import java.io.IOException
-import java.net.InetSocketAddress
-import java.net.Proxy
-import java.net.ProxySelector
-import java.net.SocketAddress
-import java.net.URI
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
-/** Proxy used for cast-video network fetches (segments/playlists), bypassing loopback. */
+/** Proxy used for cast-video network fetches (segments/playlists), bypassing loopback and approved local sender. */
 data class ProxyConfig(val socks: Boolean, val host: String, val port: Int) {
-    val valid: Boolean get() = host.isNotBlank() && port in 1..65535
+    val valid: Boolean get() = port in 1..65535 && OutboundMediaPolicy.validateProxyHost(host)
 }
 
 /**
@@ -54,6 +45,7 @@ class HlsVideoPlayer(private val context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private var player: ExoPlayer? = null
     private var appliedProxyConfig: ProxyConfig? = null
+    private var appliedPolicy: OutboundSessionPolicy? = null
     private var notifyingActive = false
     private val commandSeq = AtomicLong(0L)
 
@@ -127,10 +119,9 @@ class HlsVideoPlayer(private val context: Context) {
     }
 
     @OptIn(UnstableApi::class)
-    private fun ensurePlayer(): ExoPlayer {
-        val cfg = proxyConfig?.takeIf { it.valid }
+    private fun ensurePlayer(policy: OutboundSessionPolicy, cfg: ProxyConfig?): ExoPlayer {
         player?.let { existing ->
-            if (appliedProxyConfig == cfg) return existing
+            if (appliedProxyConfig == cfg && appliedPolicy == policy) return existing
             existing.removeListener(listener)
             existing.stop()
             existing.release()
@@ -138,33 +129,18 @@ class HlsVideoPlayer(private val context: Context) {
             _playerFlow.value = null
         }
 
-        val clientBuilder = OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+        val client = OutboundMediaPolicy.buildGuardedOkHttpClient(policy = policy, proxyConfig = cfg)
         if (cfg != null) {
-            // Route fetches through the proxy, but never the on-device HLS proxy (loopback),
-            // otherwise YouTube's localhost:7000/master.m3u8 hop would be sent to the proxy too.
-            val proxy = Proxy(
-                if (cfg.socks) Proxy.Type.SOCKS else Proxy.Type.HTTP,
-                InetSocketAddress(cfg.host, cfg.port)
-            )
-            val selector = object : ProxySelector() {
-                override fun select(uri: URI?): MutableList<Proxy> {
-                    val host = uri?.host
-                    return if (host == null || host == "localhost" || host == "127.0.0.1" || host == "::1")
-                        mutableListOf(Proxy.NO_PROXY) else mutableListOf(proxy)
-                }
-                override fun connectFailed(uri: URI?, sa: SocketAddress?, e: IOException?) {}
-            }
-            clientBuilder.proxySelector(selector)
-            log("HLS video proxy: ${if (cfg.socks) "socks" else "http"} ${cfg.host}:${cfg.port}")
+            log("HLS video proxy: ${if (cfg.socks) "socks" else "http"} ${cfg.host.trim()}:${cfg.port}")
         }
-        val dsFactory = DefaultDataSource.Factory(context, OkHttpDataSource.Factory(clientBuilder.build()))
+        val httpFactory = OkHttpDataSource.Factory(client)
+        val dsFactory = GuardedHttpDataSource.Factory(httpFactory, policy)
         val p = ExoPlayer.Builder(context, createHardwareFirstRenderersFactory(context))
             .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
             .build()
             .apply { addListener(listener) }
         appliedProxyConfig = cfg
+        appliedPolicy = policy
         player = p
         _playerFlow.value = p
         return p
@@ -203,23 +179,54 @@ class HlsVideoPlayer(private val context: Context) {
         seekDurationSec = if (ready && p.isCurrentMediaItemSeekable && durationSec > 0.0) durationSec else 0.0
     }
 
-    fun play(location: String, startPositionSec: Float) {
-        val safeUrl = sanitizeVideoUrl(location)
-        if (safeUrl == null) {
+    /**
+     * Starts playback after enforcing outbound media policy.
+     *
+     * @param location Video/playlist URL.
+     * @param startPositionSec Initial seek offset in seconds.
+     * @param internalHlsProxy Must be `true` ONLY when native itself synthesized the exact
+     *        reverse-channel loopback HLS URL (`http://localhost:<port>/master.m3u8`).
+     *        Defaults to `false`, so arbitrary loopback URLs are rejected even if they match.
+     * @param senderIp Exact peer IP literal of the connected AirPlay sender reported by native.
+     *        Required to permit direct local HTTP(S) playback to that sender IP only.
+     *        Defaults to `null`.
+     */
+    fun play(
+        location: String,
+        startPositionSec: Float,
+        internalHlsProxy: Boolean = false,
+        senderIp: String? = null,
+    ) {
+        val authorized = OutboundMediaPolicy.authorizeInitialPlay(
+            raw = location,
+            internalHlsProxy = internalHlsProxy,
+            senderIp = senderIp,
+        )
+        if (authorized == null) {
             log("Rejected unsafe or invalid video URL")
             main.post { onError?.invoke("INVALID_URL") }
             return
         }
+        val safeUrl = authorized.url
         val safeStartSec = sanitizeStartPositionSec(startPositionSec)
         val isHls = isHlsUrl(safeUrl)
         val seq = commandSeq.incrementAndGet()
         main.post {
             if (commandSeq.get() != seq) return@post
+            val cfgSnapshot = proxyConfig
+            if (cfgSnapshot != null && !cfgSnapshot.valid) {
+                log("Rejected invalid proxy configuration")
+                active = false
+                resetSnapshot()
+                teardownPlayerOnMain()
+                onError?.invoke("INVALID_PROXY")
+                return@post
+            }
             log("${if (isHls) "HLS" else "Direct"} video play @ ${safeStartSec}s")
             isCurrentMediaHls = isHls
             resetSnapshot()
             main.removeCallbacks(poller)
-            val p = ensurePlayer()
+            val p = ensurePlayer(authorized.policy, cfgSnapshot)
             // Let Media3 choose among supported codecs under the display resolution cap.
             val tp = p.trackSelectionParameters.buildUpon()
             if (maxVideoHeight in 1..4320) tp.setMaxVideoSize(Int.MAX_VALUE, maxVideoHeight)
@@ -272,25 +279,30 @@ class HlsVideoPlayer(private val context: Context) {
         }
     }
 
+    private fun teardownPlayerOnMain() {
+        main.removeCallbacks(poller)
+        _playerFlow.value = null
+        player?.let {
+            it.removeListener(listener)
+            it.stop()
+            it.release()
+        }
+        player = null
+        appliedProxyConfig = null
+        appliedPolicy = null
+        if (notifyingActive) {
+            notifyingActive = false
+            onActiveChanged?.invoke(false)
+        }
+    }
+
     fun stop() {
         val seq = commandSeq.incrementAndGet()
         active = false
         resetSnapshot()
         val cleanup = cleanup@{
             if (seq != commandSeq.get()) return@cleanup
-            main.removeCallbacks(poller)
-            _playerFlow.value = null
-            player?.let {
-                it.removeListener(listener)
-                it.stop()
-                it.release()
-            }
-            player = null
-            appliedProxyConfig = null
-            if (notifyingActive) {
-                notifyingActive = false
-                onActiveChanged?.invoke(false)
-            }
+            teardownPlayerOnMain()
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
             cleanup()
@@ -326,22 +338,28 @@ class HlsVideoPlayer(private val context: Context) {
         if (positionSec > 0) positionSec.toFloat() else 0f
 
     companion object {
-        private const val MAX_URL_LENGTH = 8192
         private const val MIN_PLAYBACK_RATE = 0.1f
         private const val MAX_PLAYBACK_RATE = 8.0f
 
         /**
-         * Validates and normalizes an AirPlay video URL, allowing only http/https URLs
-         * without control characters or excessive length.
+         * Validates and normalizes an AirPlay video URL under the outbound media policy.
+         *
+         * - Public HTTPS direct playback is allowed.
+         * - Public cleartext HTTP is always rejected.
+         * - The internal reverse-channel loopback HLS URL (`http://localhost:<port>/master.m3u8`)
+         *   is accepted ONLY when [internalHlsProxy] is explicitly `true`.
+         * - Direct local HTTP(S) to a non-loopback local unicast IP is accepted ONLY when
+         *   [internalHlsProxy] is `false` and the URL host is an exact IP literal matching [senderIp].
          */
-        internal fun sanitizeVideoUrl(raw: String): String? {
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty() || trimmed.length > MAX_URL_LENGTH) return null
-            if (trimmed.any { it.isISOControl() }) return null
-            val parsed = trimmed.toHttpUrlOrNull() ?: return null
-            if (parsed.host.isBlank()) return null
-            return parsed.toString()
-        }
+        internal fun sanitizeVideoUrl(
+            raw: String,
+            internalHlsProxy: Boolean = false,
+            senderIp: String? = null,
+        ): String? = OutboundMediaPolicy.authorizeInitialPlay(
+            raw = raw,
+            internalHlsProxy = internalHlsProxy,
+            senderIp = senderIp,
+        )?.url
 
         /** Returns true when the URL path indicates an HLS playlist (.m3u8 / .m3u). */
         internal fun isHlsUrl(url: String): Boolean {

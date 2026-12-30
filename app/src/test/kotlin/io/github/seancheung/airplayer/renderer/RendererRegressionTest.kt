@@ -195,6 +195,9 @@ class RendererRegressionTest {
         val overMax = base + "a".repeat(8193 - base.length)
         assertEquals(exactMax, HlsVideoPlayer.sanitizeVideoUrl(exactMax))
         assertEquals(null, HlsVideoPlayer.sanitizeVideoUrl(overMax))
-        assertEquals("http://[::1]:7000/master.m3u8", HlsVideoPlayer.sanitizeVideoUrl("http://[::1]:7000/master.m3u8"))
+        // A sender cannot select the receiver's own loopback service.
+        assertEquals(null, HlsVideoPlayer.sanitizeVideoUrl("http://[::1]:7000/master.m3u8"))
+        val relay = "http://localhost:7000/master.m3u8"
+        assertEquals(relay, HlsVideoPlayer.sanitizeVideoUrl(relay, internalHlsProxy = true))
     }
 }

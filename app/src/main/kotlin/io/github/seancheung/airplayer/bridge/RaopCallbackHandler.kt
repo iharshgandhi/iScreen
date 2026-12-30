@@ -17,9 +17,11 @@ interface RaopCallbackHandler {
     fun onDacpId(dacpId: String, activeRemote: String)
     fun onAudioOnly(audioOnly: Boolean)
 
-    // AirPlay video (HLS) playback. location is a local http://localhost:<port>/master.m3u8
-    // URL served & proxied by the native httpd; feed it straight to ExoPlayer.
-    fun onVideoPlay(location: String, startPosition: Float)
+    fun onAccessRequest(peer: String, connection: Long): Boolean
+    fun onAccessClosed(connection: Long)
+
+    // The receiver sets internalRelay only when it generated the local HLS URL.
+    fun onVideoPlay(location: String, startPosition: Float, peer: String?, internalRelay: Boolean)
     fun onVideoScrub(position: Float)
     fun onVideoRate(rate: Float)
     fun onVideoStop()

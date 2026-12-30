@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Settings categories -->
+    <string name="cat_appearance">外观</string>
+    <string name="cat_server">服务</string>
+    <string name="cat_security_privacy">安全与隐私</string>
+    <string name="cat_display">显示</string>
+    <string name="cat_advanced">高级</string>
+    <string name="cat_developer">开发者</string>
+    <string name="cat_credits">致谢</string>
+
+    <!-- Common TV labels & accessibility -->
+    <string name="cd_back">返回</string>
+    <string name="cd_selected">已选择</string>
+    <string name="cd_decrease">减少%1$s</string>
+    <string name="cd_increase">增加%1$s</string>
+
+    <!-- Appearance theme labels -->
+    <string name="theme_sunday_tapes">周日磁带</string>
+    <string name="theme_moonlight_hifi">月光 Hi-Fi</string>
+    <string name="theme_sunroom">阳光房</string>
+    <string name="theme_phosphor">荧光频谱</string>
+
+    <!-- Settings section groups -->
+    <string name="group_screen_mirroring">屏幕与镜像</string>
+    <string name="group_audio_playback">音频播放</string>
+    <string name="group_network_stream">网络与媒体流</string>
+    <string name="group_proxy">代理</string>
+    <string name="group_audio_codecs">音频编码</string>
+    <string name="group_decoder_frame_pacing">解码器与帧率同步</string>
+    <string name="group_audio_timing">音频时序</string>
+    <string name="group_diagnostics">诊断</string>
+
+    <!-- Friendly replacements for raw MediaFormat.* developer labels -->
+    <string name="setting_dev_enforce_sdr_label">将视频限制为 SDR</string>
+    <string name="setting_dev_allow_frame_drop_label">允许解码器丢帧</string>
+    <string name="setting_dev_realtime_priority_label">解码器实时优先级</string>
+    <string name="setting_dev_operating_rate_label">解码器最高运行速率</string>
+
+    <!-- Security & Privacy -->
+    <string name="section_access_control">访问控制</string>
+    <string name="section_identity_and_policy">身份与隐私</string>
+    <string name="setting_access_mode_summary">访问模式</string>
+    <string name="setting_access_mode_summary_desc">在「安全与隐私」中管理允许谁连接</string>
+
+    <string name="access_mode_ask_title">每次询问</string>
+    <string name="access_mode_ask_desc">默认模式。每次新会话连接前进行询问，不记住任何设备。</string>
+
+    <string name="access_mode_allow_anyone_title">允许任何人</string>
+    <string name="access_mode_allow_anyone_desc">同一局域网内的任意设备均可直接连接，无需确认或 PIN。</string>
+    <string name="access_mode_allow_anyone_warning">警告：允许任何人会让同一局域网中的任意设备都能连接。请勿在共享、访客或不受信任的 Wi-Fi 下使用。</string>
+
+    <string name="access_mode_pin_title">需要 PIN</string>
+    <string name="access_mode_pin_desc">镜像投屏需要输入 4 位 PIN 码。独立音乐接收以及未配对的照片和视频连接将不可用。</string>
+    <string name="access_mode_pin_warning">已知限制：启用「需要 PIN」后，AirPlay 2 音乐接收端将被禁用。</string>
+
+    <string name="access_mode_no_remembered">不记住设备：iScreen 不会保存已信任的发送端列表。</string>
+    <string name="access_mode_restart_note">更改访问模式会立即重启接收服务，以避免出现临时开放状态。</string>
+
+    <string name="dialog_allow_anyone_title">允许此局域网内的任何人连接？</string>
+    <string name="dialog_allow_anyone_body">连接到同一 Wi-Fi 或局域网的任何设备都可以在无需确认或 PIN 的情况下向本电视投屏或镜像。请勿在共享、酒店、宿舍或公共网络中使用此模式。\n\n确认后将重启接收服务。</string>
+    <string name="btn_enable_allow_anyone">允许任何人</string>
+
+    <!-- Reset discovery identity -->
+    <string name="setting_reset_identity_title">重置发现身份</string>
+    <string name="setting_reset_identity_desc">请求生成新的本地发现身份并重启接收服务。</string>
+    <string name="dialog_reset_identity_title">重置发现身份？</string>
+    <string name="dialog_reset_identity_body">此操作将请求重置本接收端的本地发现身份并重启 AirPlay 接收服务，当前活动会话将会断开。</string>
+    <string name="btn_reset_identity">重置</string>
+    <string name="reset_identity_done">已请求重置发现身份，接收服务已重启。</string>
+    <string name="reset_identity_done_stopped">已请求重置发现身份，将在下次启动接收服务时生效。</string>
+
+    <!-- Offline Privacy Policy -->
+    <string name="setting_privacy_policy_title">隐私政策</string>
+    <string name="setting_privacy_policy_desc">离线阅读隐私政策（无分析、局域网、日志、数据删除、harshgandhi.com）。</string>
+    <string name="asset_privacy_policy">PRIVACY_POLICY_zh-CN.txt</string>
+    <string name="viewer_loading">正在加载…</string>
+    <string name="viewer_load_error">无法离线打开内置文档。</string>
+    <string name="viewer_scroll_hint">使用方向键上/下滚动 · 按返回键退出</string>
+
+    <!-- Credits & Offline Notices -->
+    <string name="credit_app_title">iScreen</string>
+    <string name="credit_app_body">由 Harsh Gandhi 创建 · harshgandhi.com</string>
+    <string name="credit_license_title">许可证（GPLv3）</string>
+    <string name="credit_license_body">依据 GNU GPL v3 分发或修改，不提供任何担保。源码仓库：github.com/iharshgandhi/iScreen。完整许可证文本已内置在下方，可离线阅读。</string>
+    <string name="credit_native_title">原生与协议组件</string>
+    <string name="credit_native_body">UxPlay、libplist、OpenSSL、openssl-cmake、ALAC、llhttp、csrp、jsmn、PlayFair。</string>
+    <string name="credit_app_libs_title">应用与依赖库</string>
+    <string name="credit_app_libs_body">Kotlin、coroutines、AndroidX（Compose、Media3）、Hilt、OkHttp、dd-plist。</string>
+    <string name="credit_trademarks_title">商标声明</string>
+    <string name="credit_trademarks_body">AirPlay 是 Apple Inc. 的商标。Fire TV 是 Amazon 的商标。所有第三方商标均归其各自所有者所有，Harsh Gandhi 不对其主张任何权利，亦不暗示获得背书。</string>
+
+    <string name="section_bundled_licenses">内置许可证与声明（离线阅读）</string>
+    <string name="license_doc_notices_title">第三方声明</string>
+    <string name="license_doc_notices_subtitle">THIRD_PARTY_NOTICES.md</string>
+    <string name="license_doc_gpl3_title">GNU 通用公共许可证 v3</string>
+    <string name="license_doc_gpl3_subtitle">licenses/GPL-3.0.txt</string>
+    <string name="license_doc_lgpl21_title">GNU 宽通用公共许可证 v2.1</string>
+    <string name="license_doc_lgpl21_subtitle">licenses/LGPL-2.1.txt</string>
+    <string name="license_doc_apache2_title">Apache 许可证 2.0</string>
+    <string name="license_doc_apache2_subtitle">licenses/Apache-2.0.txt</string>
+    <string name="license_doc_llhttp_title">llhttp（MIT 许可证）</string>
+    <string name="license_doc_llhttp_subtitle">licenses/llhttp.txt</string>
+    <string name="license_doc_csrp_title">csrp（MIT 许可证）</string>
+    <string name="license_doc_csrp_subtitle">licenses/csrp.txt</string>
+    <string name="license_doc_jsmn_title">jsmn（MIT 许可证）</string>
+    <string name="license_doc_jsmn_subtitle">licenses/jsmn.txt</string>
+    <string name="license_doc_openssl_cmake_title">openssl-cmake（MIT 许可证）</string>
+    <string name="license_doc_openssl_cmake_subtitle">licenses/openssl-cmake.txt</string>
+</resources>

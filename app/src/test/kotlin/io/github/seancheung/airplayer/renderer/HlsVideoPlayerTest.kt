@@ -10,16 +10,29 @@ import org.junit.Test
 class HlsVideoPlayerTest {
 
     @Test
-    fun sanitizeVideoUrl_acceptsHttpAndHttpsAndLocalProxy() {
+    fun sanitizeVideoUrl_enforcesTrustedFlagAndSenderIp() {
+        // Default untrusted calls must reject loopback and local LAN cleartext.
+        assertNull(HlsVideoPlayer.sanitizeVideoUrl("http://localhost:7000/master.m3u8"))
+        assertNull(HlsVideoPlayer.sanitizeVideoUrl("http://192.168.1.50:8080/clip.mov"))
+        assertNull(HlsVideoPlayer.sanitizeVideoUrl("http://cdn.example.com/video.mp4"))
+
+        // Trusted native-synthesized reverse-channel HLS URL succeeds.
         assertEquals(
             "http://localhost:7000/master.m3u8",
-            HlsVideoPlayer.sanitizeVideoUrl("http://localhost:7000/master.m3u8")
+            HlsVideoPlayer.sanitizeVideoUrl("http://localhost:7000/master.m3u8", internalHlsProxy = true)
         )
+        // Public HTTPS direct playback succeeds.
         assertEquals(
             "https://cdn.example.com/video.mp4?token=abc",
             HlsVideoPlayer.sanitizeVideoUrl("  https://cdn.example.com/video.mp4?token=abc  ")
         )
-        assertNotNull(HlsVideoPlayer.sanitizeVideoUrl("http://192.168.1.50:8080/clip.mov"))
+        // Direct local HTTP succeeds only for the exact approved sender IP.
+        assertNotNull(
+            HlsVideoPlayer.sanitizeVideoUrl("http://192.168.1.50:8080/clip.mov", senderIp = "192.168.1.50")
+        )
+        assertNull(
+            HlsVideoPlayer.sanitizeVideoUrl("http://192.168.1.51:8080/clip.mov", senderIp = "192.168.1.50")
+        )
     }
 
     @Test

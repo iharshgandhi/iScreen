@@ -4,6 +4,7 @@ import com.dd.plist.BinaryPropertyListParser
 import com.dd.plist.BinaryPropertyListWriter
 import com.dd.plist.NSDictionary
 import io.github.seancheung.airplayer.Prefs
+import io.github.seancheung.airplayer.security.AccessGate
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.math.BigInteger
@@ -13,7 +14,9 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -22,6 +25,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -177,7 +181,9 @@ class MusicReceiverTest {
             onMetadata = { metaRef.set(it) },
             onCoverArt = { artRef.set(it) },
             onProgress = { s, c, e -> progressRef.set(Triple(s, c, e)) },
-            onDacpId = { d, r -> dacpRef.set(d to r) }
+            onDacpId = { d, r -> dacpRef.set(d to r) },
+            requestAccess = { _, _ -> true },
+            closeAccess = {}
         ).use { receiver ->
             receiver.start()
             connectLoopback(receiver.port).use { socket ->
@@ -241,7 +247,9 @@ class MusicReceiverTest {
             newSink = { SentinelMusicSink(AtomicInteger()) },
             log = {},
             onMetadata = { metaCount.incrementAndGet() },
-            onProgress = { _, _, _ -> progressCount.incrementAndGet() }
+            onProgress = { _, _, _ -> progressCount.incrementAndGet() },
+            requestAccess = { _, _ -> true },
+            closeAccess = {}
         ).use { receiver ->
             receiver.start()
             connectLoopback(receiver.port).use { socket ->
@@ -289,7 +297,9 @@ class MusicReceiverTest {
             newSink = { SentinelMusicSink(AtomicInteger()) },
             log = {},
             onSessionEnded = { endedCount.incrementAndGet() },
-            onMetadata = { metaCount.incrementAndGet() }
+            onMetadata = { metaCount.incrementAndGet() },
+            requestAccess = { _, _ -> true },
+            closeAccess = {}
         ).use { receiver ->
             receiver.start()
 
@@ -353,6 +363,234 @@ class MusicReceiverTest {
                     Thread.sleep(25)
                 }
                 assertTrue("Expected new session to complete normally after stopActiveSession()", ended.await(1, TimeUnit.SECONDS))
+            }
+        }
+    }
+
+    @Test
+    fun unauthenticatedRequestsNeverInvokeAccessGate() {
+        val requests = AtomicInteger()
+        val closes = AtomicInteger()
+
+        MusicReceiver(
+            name = "iScreen Guard",
+            id = "AA:BB:CC:DD:EE:30",
+            newSink = { SentinelMusicSink(AtomicInteger()) },
+            log = {},
+            requestAccess = { _, _ -> requests.incrementAndGet(); true },
+            closeAccess = { closes.incrementAndGet() }
+        ).use { receiver ->
+            receiver.start()
+            connectLoopback(receiver.port).use { socket ->
+                val input = DataInputStream(socket.getInputStream().buffered())
+                assertEquals("RTSP/1.0 200 OK", sendRequest(socket, input, "OPTIONS", "*", cseq = 1).statusLine)
+                assertEquals("RTSP/1.0 200 OK", sendRequest(socket, input, "GET", "/info", cseq = 2).statusLine)
+                assertEquals("RTSP/1.0 403 Forbidden", sendRequest(socket, input, "SETUP", "rtsp://127.0.0.1/1", cseq = 3).statusLine)
+            }
+            Thread.sleep(50)
+            assertEquals(0, requests.get())
+            assertEquals(0, closes.get())
+        }
+    }
+
+    @Test
+    fun deniedMusicSessionBlocksTakeoverControlsMetadataOutputAndReleasesNegativeId() {
+        val sinkCount = AtomicInteger()
+        val metaCount = AtomicInteger()
+        val artCount = AtomicInteger()
+        val progressCount = AtomicInteger()
+        val dacpCount = AtomicInteger()
+        val endedCount = AtomicInteger()
+        val requestedIds = CopyOnWriteArrayList<Long>()
+        val closedIds = CopyOnWriteArrayList<Long>()
+        val closedLatch = CountDownLatch(1)
+
+        MusicReceiver(
+            name = "iScreen Guard",
+            id = "AA:BB:CC:DD:EE:31",
+            newSink = { SentinelMusicSink(sinkCount) },
+            log = {},
+            onSessionEnded = { endedCount.incrementAndGet() },
+            onMetadata = { metaCount.incrementAndGet() },
+            onCoverArt = { artCount.incrementAndGet() },
+            onProgress = { _, _, _ -> progressCount.incrementAndGet() },
+            onDacpId = { _, _ -> dacpCount.incrementAndGet() },
+            requestAccess = { _, id ->
+                requestedIds.add(id)
+                false
+            },
+            closeAccess = { id ->
+                closedIds.add(id)
+                closedLatch.countDown()
+            }
+        ).use { receiver ->
+            receiver.start()
+            connectLoopback(receiver.port).use { socket ->
+                val client = SecureTestClient(socket)
+                client.pairTransient()
+
+                // Authenticated OPTIONS / GET /info must neither prompt nor leak DACP-ID.
+                val options = client.request(
+                    method = "OPTIONS",
+                    path = "*",
+                    cseq = 3,
+                    extraHeaders = mapOf("DACP-ID" to "DEADBEEF", "Active-Remote" to "42")
+                )
+                assertEquals("RTSP/1.0 200 OK", options.statusLine)
+                assertEquals(0, requestedIds.size)
+                assertEquals(0, dacpCount.get())
+
+                val setupPlist = NSDictionary().apply {
+                    put("timingProtocol", "NTP")
+                    put("timingPort", 50000)
+                }
+                val setupReply = client.request(
+                    method = "SETUP",
+                    path = "rtsp://localhost/1",
+                    cseq = 4,
+                    contentType = "application/x-apple-binary-plist",
+                    extraHeaders = mapOf("DACP-ID" to "DEADBEEF", "Active-Remote" to "42"),
+                    body = BinaryPropertyListWriter.writeToArray(setupPlist)
+                )
+                assertEquals("RTSP/1.0 403 Forbidden", setupReply.statusLine)
+            }
+
+            assertTrue("Expected closeAccess in finally", closedLatch.await(2, TimeUnit.SECONDS))
+            assertEquals(1, requestedIds.size)
+            assertTrue("Expected negative connection ID", requestedIds[0] < 0L)
+            assertEquals(requestedIds, closedIds)
+            assertEquals(0, sinkCount.get())
+            assertEquals(0, metaCount.get())
+            assertEquals(0, artCount.get())
+            assertEquals(0, progressCount.get())
+            assertEquals(0, dacpCount.get())
+            assertEquals(0, endedCount.get())
+        }
+    }
+
+    @Test
+    fun deniedSetParameterAndTeardownDoNotInvokeCallbacksOrLeakVolume() {
+        val metaCount = AtomicInteger()
+        val dacpCount = AtomicInteger()
+        val endedCount = AtomicInteger()
+        val requestedIds = CopyOnWriteArrayList<Long>()
+        val closedIds = CopyOnWriteArrayList<Long>()
+        val closedLatch = CountDownLatch(2)
+
+        MusicReceiver(
+            name = "iScreen Guard",
+            id = "AA:BB:CC:DD:EE:32",
+            newSink = { SentinelMusicSink(AtomicInteger()) },
+            log = {},
+            onSessionEnded = { endedCount.incrementAndGet() },
+            onMetadata = { metaCount.incrementAndGet() },
+            onDacpId = { _, _ -> dacpCount.incrementAndGet() },
+            requestAccess = { _, id -> requestedIds.add(id); false },
+            closeAccess = { id ->
+                closedIds.add(id)
+                closedLatch.countDown()
+            }
+        ).use { receiver ->
+            receiver.start()
+
+            // Session 1: TEARDOWN alone after pairing does not prompt or emit session ended.
+            connectLoopback(receiver.port).use { socket ->
+                val client = SecureTestClient(socket)
+                client.pairTransient()
+                val teardown = client.request(method = "TEARDOWN", path = "rtsp://localhost/1", cseq = 3)
+                assertEquals("RTSP/1.0 200 OK", teardown.statusLine)
+            }
+            Thread.sleep(50)
+            assertEquals(0, requestedIds.size)
+            assertEquals(0, endedCount.get())
+
+            // Session 2: SET_PARAMETER denied -> 403, no metadata/dacp, distinct negative ID released.
+            connectLoopback(receiver.port).use { socket ->
+                val client = SecureTestClient(socket)
+                client.pairTransient()
+                val reply = client.request(
+                    method = "SET_PARAMETER",
+                    path = "rtsp://localhost/1",
+                    cseq = 4,
+                    contentType = "application/x-dmap-tagged",
+                    extraHeaders = mapOf("DACP-ID" to "1234"),
+                    body = byteArrayOf(0x6d, 0x69, 0x6e, 0x6d, 0, 0, 0, 1, 0x41)
+                )
+                assertEquals("RTSP/1.0 403 Forbidden", reply.statusLine)
+            }
+
+            // Session 3: new connection from same IP gets a distinct negative ID and prompts again.
+            connectLoopback(receiver.port).use { socket ->
+                val client = SecureTestClient(socket)
+                client.pairTransient()
+                val reply = client.request(method = "GET_PARAMETER", path = "rtsp://localhost/1", cseq = 5)
+                assertEquals("RTSP/1.0 403 Forbidden", reply.statusLine)
+            }
+
+            assertTrue("Expected closeAccess for both denied sessions", closedLatch.await(2, TimeUnit.SECONDS))
+            assertEquals(2, requestedIds.size)
+            assertTrue(requestedIds.all { it < 0L })
+            assertEquals(2, requestedIds.toSet().size)
+            assertTrue(closedIds.containsAll(requestedIds))
+            assertEquals(0, metaCount.get())
+            assertEquals(0, dacpCount.get())
+            assertEquals(0, endedCount.get())
+        }
+    }
+
+    @Test
+    fun stopActiveSessionCancelsPendingAccessPromptAndUnblocksWorker() {
+        val gate = AccessGate(timeoutMs = 5_000L)
+        val sinkCount = AtomicInteger()
+        val endedCount = AtomicInteger()
+        val executor = Executors.newSingleThreadExecutor()
+
+        MusicReceiver(
+            name = "iScreen Guard",
+            id = "AA:BB:CC:DD:EE:33",
+            newSink = { SentinelMusicSink(sinkCount) },
+            log = {},
+            onSessionEnded = { endedCount.incrementAndGet() },
+            requestAccess = gate::request,
+            closeAccess = gate::close
+        ).use { receiver ->
+            receiver.start()
+            try {
+                connectLoopback(receiver.port).use { socket ->
+                    val client = SecureTestClient(socket)
+                    client.pairTransient()
+
+                    val setupFuture = executor.submit<RtspResponse?> {
+                        runCatching {
+                            client.request(
+                                method = "SET_PARAMETER",
+                                path = "rtsp://localhost/1",
+                                cseq = 3,
+                                contentType = "text/parameters",
+                                body = "volume: -10\r\n".toByteArray(Charsets.US_ASCII)
+                            )
+                        }.getOrNull()
+                    }
+
+                    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+                    while (gate.pending.value == null && System.nanoTime() < deadline) {
+                        Thread.sleep(5)
+                    }
+                    assertNotNull("Expected pending AccessPrompt while MusicReceiver waits on gate", gate.pending.value)
+
+                    receiver.stopActiveSession()
+
+                    val response = setupFuture.get(2, TimeUnit.SECONDS)
+                    if (response != null) {
+                        assertEquals("RTSP/1.0 403 Forbidden", response.statusLine)
+                    }
+                    assertNull(gate.pending.value)
+                    assertEquals(0, sinkCount.get())
+                    assertEquals(0, endedCount.get())
+                }
+            } finally {
+                gate.cancelAll()
+                executor.shutdownNow()
             }
         }
     }

@@ -13,10 +13,15 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 static JNIEnv *_get_env(android_callback_ctx_t *ctx) {
+    if (!ctx || !ctx->jvm) return NULL;
     JNIEnv *env = NULL;
     int status = (*ctx->jvm)->GetEnv(ctx->jvm, (void **)&env, JNI_VERSION_1_6);
     if (status == JNI_EDETACHED) {
-        (*ctx->jvm)->AttachCurrentThread(ctx->jvm, &env, NULL);
+        if ((*ctx->jvm)->AttachCurrentThread(ctx->jvm, &env, NULL) != JNI_OK) {
+            return NULL;
+        }
+    } else if (status != JNI_OK) {
+        return NULL;
     }
     /* Clear any pending exception from a previous callback on this thread,
        otherwise JNI calls like NewByteArray will fatally abort. */
@@ -26,38 +31,59 @@ static JNIEnv *_get_env(android_callback_ctx_t *ctx) {
     return env;
 }
 
+static jmethodID _get_method_id(JNIEnv *env, jclass cls, const char *name, const char *sig) {
+    jmethodID mid = (*env)->GetMethodID(env, cls, name, sig);
+    if (!mid || (*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        LOGE("Missing JNI callback method %s %s", name, sig);
+        return NULL;
+    }
+    return mid;
+}
+
 void android_callbacks_init(android_callback_ctx_t *ctx, JNIEnv *env, jobject callback_obj) {
+    if (!ctx || !env || !callback_obj) return;
+    memset(ctx, 0, sizeof(*ctx));
     (*env)->GetJavaVM(env, &ctx->jvm);
     ctx->callback_obj = (*env)->NewGlobalRef(env, callback_obj);
     ctx->h265_enabled = 1;
     ctx->require_pin = 0;
     ctx->registered_count = 0;
-    memset(ctx->registered_keys, 0, sizeof(ctx->registered_keys));
+    if (!ctx->callback_obj) {
+        LOGE("Failed to create global ref for callback object");
+        return;
+    }
 
     jclass cls = (*env)->GetObjectClass(env, callback_obj);
-    ctx->on_video_data = (*env)->GetMethodID(env, cls, "onVideoData", "([BJZ)V");
-    ctx->on_audio_data = (*env)->GetMethodID(env, cls, "onAudioData", "([BIJI)V");
-    ctx->on_audio_flush = (*env)->GetMethodID(env, cls, "onAudioFlush", "()V");
-    ctx->on_audio_format = (*env)->GetMethodID(env, cls, "onAudioFormat", "(IIZ)V");
-    ctx->on_video_size = (*env)->GetMethodID(env, cls, "onVideoSize", "(FFFF)V");
-    ctx->on_volume_change = (*env)->GetMethodID(env, cls, "onVolumeChange", "(F)V");
-    ctx->on_conn_init = (*env)->GetMethodID(env, cls, "onConnectionInit", "()V");
-    ctx->on_conn_destroy = (*env)->GetMethodID(env, cls, "onConnectionDestroy", "()V");
-    ctx->on_conn_reset = (*env)->GetMethodID(env, cls, "onConnectionReset", "(I)V");
-    ctx->on_display_pin = (*env)->GetMethodID(env, cls, "onDisplayPin", "(Ljava/lang/String;)V");
-    ctx->on_metadata = (*env)->GetMethodID(env, cls, "onMetadata", "([B)V");
-    ctx->on_coverart = (*env)->GetMethodID(env, cls, "onCoverArt", "([B)V");
-    ctx->on_progress = (*env)->GetMethodID(env, cls, "onProgress", "(JJJ)V");
-    ctx->on_dacp_id = (*env)->GetMethodID(env, cls, "onDacpId", "(Ljava/lang/String;Ljava/lang/String;)V");
-    ctx->on_audio_only = (*env)->GetMethodID(env, cls, "onAudioOnly", "(Z)V");
-    ctx->on_video_play = (*env)->GetMethodID(env, cls, "onVideoPlay", "(Ljava/lang/String;F)V");
-    ctx->on_video_scrub = (*env)->GetMethodID(env, cls, "onVideoScrub", "(F)V");
-    ctx->on_video_rate = (*env)->GetMethodID(env, cls, "onVideoRate", "(F)V");
-    ctx->on_video_stop = (*env)->GetMethodID(env, cls, "onVideoStop", "()V");
-    ctx->on_video_playback_info = (*env)->GetMethodID(env, cls, "onVideoPlaybackInfo", "()[D");
-    ctx->on_video_playlist_remove = (*env)->GetMethodID(env, cls, "onVideoPlaylistRemove", "()F");
-    ctx->on_photo = (*env)->GetMethodID(env, cls, "onPhoto",
-                                        "([BLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+    if (!cls) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return;
+    }
+    ctx->on_video_data = _get_method_id(env, cls, "onVideoData", "([BJZ)V");
+    ctx->on_audio_data = _get_method_id(env, cls, "onAudioData", "([BIJI)V");
+    ctx->on_audio_flush = _get_method_id(env, cls, "onAudioFlush", "()V");
+    ctx->on_audio_format = _get_method_id(env, cls, "onAudioFormat", "(IIZ)V");
+    ctx->on_video_size = _get_method_id(env, cls, "onVideoSize", "(FFFF)V");
+    ctx->on_volume_change = _get_method_id(env, cls, "onVolumeChange", "(F)V");
+    ctx->on_conn_init = _get_method_id(env, cls, "onConnectionInit", "()V");
+    ctx->on_conn_destroy = _get_method_id(env, cls, "onConnectionDestroy", "()V");
+    ctx->on_conn_reset = _get_method_id(env, cls, "onConnectionReset", "(I)V");
+    ctx->on_display_pin = _get_method_id(env, cls, "onDisplayPin", "(Ljava/lang/String;)V");
+    ctx->on_metadata = _get_method_id(env, cls, "onMetadata", "([B)V");
+    ctx->on_coverart = _get_method_id(env, cls, "onCoverArt", "([B)V");
+    ctx->on_progress = _get_method_id(env, cls, "onProgress", "(JJJ)V");
+    ctx->on_dacp_id = _get_method_id(env, cls, "onDacpId", "(Ljava/lang/String;Ljava/lang/String;)V");
+    ctx->on_audio_only = _get_method_id(env, cls, "onAudioOnly", "(Z)V");
+    ctx->on_video_play = _get_method_id(env, cls, "onVideoPlay", "(Ljava/lang/String;FLjava/lang/String;Z)V");
+    ctx->on_video_scrub = _get_method_id(env, cls, "onVideoScrub", "(F)V");
+    ctx->on_video_rate = _get_method_id(env, cls, "onVideoRate", "(F)V");
+    ctx->on_video_stop = _get_method_id(env, cls, "onVideoStop", "()V");
+    ctx->on_video_playback_info = _get_method_id(env, cls, "onVideoPlaybackInfo", "()[D");
+    ctx->on_video_playlist_remove = _get_method_id(env, cls, "onVideoPlaylistRemove", "()F");
+    ctx->on_photo = _get_method_id(env, cls, "onPhoto",
+                                   "([BLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+    ctx->on_access_request = _get_method_id(env, cls, "onAccessRequest", "(Ljava/lang/String;J)Z");
+    ctx->on_access_closed = _get_method_id(env, cls, "onAccessClosed", "(J)V");
     (*env)->DeleteLocalRef(env, cls);
 }
 
@@ -157,14 +183,68 @@ static void _display_pin(void *cls, char *pin) {
    on_video_play/scrub/rate/stop fire from RAOP http threads; the Kotlin side
    marshals them onto the main thread to drive ExoPlayer. */
 
-static void _on_video_play(void *cls, const char *location, const float start_position) {
+static bool _access_request(void *cls, const char *peer, uint64_t connection_id) {
     android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;
+    if (!ctx || !ctx->callback_obj || !ctx->on_access_request) return false;
+    JNIEnv *env = _get_env(ctx);
+    if (!env) return false;
+    jstring jpeer = (*env)->NewStringUTF(env, peer ? peer : "");
+    if (!jpeer || (*env)->ExceptionCheck(env)) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return false;
+    }
+    jboolean allowed = (*env)->CallBooleanMethod(env, ctx->callback_obj, ctx->on_access_request,
+                                                 jpeer, (jlong)connection_id);
+    (*env)->DeleteLocalRef(env, jpeer);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        LOGE("onAccessRequest threw an exception; denying access");
+        return false;
+    }
+    return allowed == JNI_TRUE;
+}
+
+static void _access_closed(void *cls, uint64_t connection_id) {
+    android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;
+    if (!ctx || !ctx->callback_obj || !ctx->on_access_closed) return;
     JNIEnv *env = _get_env(ctx);
     if (!env) return;
-    LOGI("on_video_play @ %.2f", start_position);
+    (*env)->CallVoidMethod(env, ctx->callback_obj, ctx->on_access_closed, (jlong)connection_id);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+    }
+}
+
+static void _on_video_play(void *cls, const char *location, const float start_position,
+                           const char *peer, bool internal_relay) {
+    android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;
+    if (!ctx || !ctx->callback_obj || !ctx->on_video_play) return;
+    JNIEnv *env = _get_env(ctx);
+    if (!env) return;
+    LOGI("on_video_play @ %.2f (internal_relay=%d)", start_position, internal_relay ? 1 : 0);
     jstring jloc = (*env)->NewStringUTF(env, location ? location : "");
-    (*env)->CallVoidMethod(env, ctx->callback_obj, ctx->on_video_play, jloc, (jfloat)start_position);
+    if (!jloc || (*env)->ExceptionCheck(env)) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return;
+    }
+    jstring jpeer = NULL;
+    if (peer) {
+        jpeer = (*env)->NewStringUTF(env, peer);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            jpeer = NULL;
+        }
+    }
+    (*env)->CallVoidMethod(env, ctx->callback_obj, ctx->on_video_play,
+                           jloc, (jfloat)start_position, jpeer,
+                           (jboolean)(internal_relay ? JNI_TRUE : JNI_FALSE));
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+    }
     (*env)->DeleteLocalRef(env, jloc);
+    if (jpeer) {
+        (*env)->DeleteLocalRef(env, jpeer);
+    }
 }
 
 static void _on_video_scrub(void *cls, const float position) {
@@ -323,21 +403,13 @@ static void _mirror_video_running(void *cls, bool running) {
     (*env)->CallVoidMethod(env, ctx->callback_obj, ctx->on_audio_only, (jboolean)!running);
 }
 static void _register_client(void *cls, const char *device_id, const char *pk_str, const char *name) {
-    android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;
-    (void)device_id; (void)name;
-    if (ctx->registered_count >= 16) return;
-    for (int i = 0; i < ctx->registered_count; i++) {
-        if (ctx->registered_keys[i] && strcmp(ctx->registered_keys[i], pk_str) == 0) return;
-    }
-    ctx->registered_keys[ctx->registered_count++] = strdup(pk_str);
-    LOGI("registered client pk (slot %d)", ctx->registered_count);
+    (void)cls; (void)device_id; (void)pk_str; (void)name;
+    /* Do not remember clients across sessions. */
 }
 
 static bool _check_register(void *cls, const char *pk_str) {
-    android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;
-    for (int i = 0; i < ctx->registered_count; i++) {
-        if (ctx->registered_keys[i] && strcmp(ctx->registered_keys[i], pk_str) == 0) return true;
-    }
+    (void)cls; (void)pk_str;
+    /* Do not remember clients across sessions. */
     return false;
 }
 
@@ -382,6 +454,8 @@ void android_callbacks_fill(raop_callbacks_t *cbs, android_callback_ctx_t *ctx) 
     cbs->on_video_acquire_playback_info = _on_video_acquire_playback_info;
     cbs->on_video_playlist_remove = _on_video_playlist_remove;
     cbs->on_photo = _on_photo;
+    cbs->access_request = _access_request;
+    cbs->access_closed = _access_closed;
     if (ctx->require_pin) {
         cbs->check_register = _check_register;
         cbs->register_client = _register_client;

@@ -41,12 +41,6 @@ Java_io_github_seancheung_airplayer_bridge_NativeBridge_nativeInit(
 
     server_ctx_t *ctx = (server_ctx_t *)calloc(1, sizeof(server_ctx_t));
     if (!ctx) return 0;
-    const int pin = requirePin ? random_pin() : 0;
-    if (pin < 0) {
-        LOGE("Failed to generate pairing PIN");
-        free(ctx);
-        return 0;
-    }
 
     /* Copy hw address */
     jsize hw_len = env->GetArrayLength(hwAddr);
@@ -87,7 +81,8 @@ Java_io_github_seancheung_airplayer_bridge_NativeBridge_nativeInit(
     }
 
     if (requirePin) {
-        raop_set_plist(ctx->raop, "pin", pin + 10000);
+        // Enable pairing with a fresh challenge for each request.
+        raop_set_plist(ctx->raop, "pin", 0);
     }
 
     /* Init dnssd shim */

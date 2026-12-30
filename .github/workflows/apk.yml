@@ -1,11 +1,8 @@
-name: Generate APK
+name: Release Build & Verification
 
-env:
-  main_project_module: app
-
-# Required for softprops/action-gh-release to create the GitHub Release with GITHUB_TOKEN.
+# Artifacts are uploaded privately only; never auto-publish releases or store bundles.
 permissions:
-  contents: write
+  contents: read
 
 on:
   push:
@@ -16,55 +13,299 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "v*.*.*"
+        description: "Release tag to verify/build (v*.*.*)"
         required: true
         type: string
+      sign_release:
+        description: "Build protected signed AAB/APK (requires release-signing environment secrets)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  EXPECTED_APP_ID: com.harshgandhi.iscreen
+  EXPECTED_TV_APP_ID: local.iscreen.tv
+  EXPECTED_VERSION_NAME: "0.0.23"
+  EXPECTED_VERSION_CODE: "23"
+  EXPECTED_NDK_VERSION: "28.2.13676358"
+  EXPECTED_AGP_VERSION: "8.7.3"
+  EXPECTED_ABIS: "armeabi-v7a,arm64-v8a"
+  CMAKE_VERSION: "3.22.1"
+  BUILD_TOOLS_VERSION: "35.0.0"
 
 jobs:
-  build:
+  verify:
+    name: Verify (version, native tests, unit tests, lint, SBOM)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Set TAG
-        if: github.event_name == 'push'
+      - name: Resolve and validate release tag/version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          echo "version=$(echo '${{ github.ref_name }}' | awk -F 'v' '{print $2}')" >> $GITHUB_ENV
+          set -euo pipefail
+          TAG=""
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            TAG="$INPUT_VERSION"
+          elif [[ "$EVENT_NAME" == "push" && "$REF_TYPE" == "tag" ]]; then
+            TAG="$REF_NAME"
+          fi
 
-      - name: Set TAG
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          echo "version=$(echo '${{ inputs.version }}' | awk -F 'v' '{print $2}')" >> $GITHUB_ENV
+          args=(
+            --gradle app/build.gradle.kts
+            --versions-toml gradle/libs.versions.toml
+            --expected-app-id "$EXPECTED_APP_ID"
+            --expected-tv-app-id "$EXPECTED_TV_APP_ID"
+            --expected-version-name "$EXPECTED_VERSION_NAME"
+            --expected-version-code "$EXPECTED_VERSION_CODE"
+            --expected-ndk "$EXPECTED_NDK_VERSION"
+            --expected-agp "$EXPECTED_AGP_VERSION"
+          )
+          if [[ -n "$TAG" ]]; then
+            args+=(--tag "$TAG")
+          fi
+          python3 scripts/verify_release_version.py "${args[@]}"
 
-      - name: Use JDK
+      - name: Run native C tests
+        run: bash app/src/test/cpp/run.sh
+
+      - name: Use JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: "zulu"
           java-version: "21"
           cache: "gradle"
 
-      # build.gradle.kts pins ndkVersion 27.0.12077973, which isn't preinstalled on the runner.
-      - name: Install NDK & CMake
+      - name: Install Android NDK, CMake & Build-Tools
         run: |
+          set -euo pipefail
           SDKMANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" --install "ndk;27.0.12077973" "cmake;3.22.1"
+          "$SDKMANAGER" --install \
+            "ndk;${EXPECTED_NDK_VERSION}" \
+            "cmake;${CMAKE_VERSION}" \
+            "build-tools;${BUILD_TOOLS_VERSION}" > /dev/null
 
-      - name: Build
+      - name: Run unit tests, artwork check, lint & dependency inventory
         run: |
-          export SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)
-          echo ${{ secrets.STORE }} | base64 -d > upload.jks
-          echo ${{ secrets.LOCAL }} | base64 -d > local.properties
-          chmod +x ./gradlew;
-          ./gradlew assembleRelease --stacktrace
-          rm upload.jks local.properties
+          set -euo pipefail
+          chmod +x ./gradlew
+          # :app:testDebugUnitTest depends on :app:checkLauncherArtwork.
+          ./gradlew :app:testDebugUnitTest :app:compileDebugAndroidTestJavaWithJavac :app:lintDebug :app:generateReleaseDependencyInventory --stacktrace
 
-      - name: Publish (GitHub)
-        uses: softprops/action-gh-release@v2
+      - name: Generate SBOM and dependency inventory
+        run: |
+          set -euo pipefail
+          python3 scripts/generate_sbom.py \
+            --runtime-deps app/build/reports/release/runtime-dependencies.json \
+            --versions-toml gradle/libs.versions.toml \
+            --cmake app/src/main/cpp/CMakeLists.txt \
+            --gitmodules .gitmodules \
+            --out-dir build/release-sbom
+
+      - name: Upload verification reports (private artifact)
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          name: v${{ env.version }}
-          tag_name: v${{ env.version }}
-          files: |
-            ${{ env.main_project_module }}/build/outputs/apk/release/app-release.apk
+          name: iscreen-verify-${{ github.run_number }}-${{ github.run_attempt }}
+          if-no-files-found: warn
+          retention-days: 30
+          path: |
+            app/build/reports/lint-results-debug.*
+            app/build/reports/tests/testDebugUnitTest/**
+            app/build/reports/release/runtime-dependencies.json
+            build/release-sbom/**
+
+  release-signed:
+    name: Build & verify protected signed AAB/APK
+    needs: verify
+    # Protected signing runs strictly on release version tags or explicit dispatch opt-in.
+    if: >-
+      (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.sign_release == true)
+    runs-on: ubuntu-latest
+    environment: release-signing
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Validate release tag and required signing credentials (fail closed)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          ISCREEN_KEYSTORE_B64: ${{ secrets.ISCREEN_KEYSTORE_B64 }}
+          ISCREEN_STORE_PASSWORD: ${{ secrets.ISCREEN_STORE_PASSWORD }}
+          ISCREEN_KEY_ALIAS: ${{ secrets.ISCREEN_KEY_ALIAS }}
+          ISCREEN_KEY_PASSWORD: ${{ secrets.ISCREEN_KEY_PASSWORD }}
+          ISCREEN_EXPECTED_CERT_SHA256: ${{ secrets.ISCREEN_EXPECTED_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          TAG="$REF_NAME"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            TAG="$INPUT_VERSION"
+          fi
+          python3 scripts/verify_release_version.py \
+            --gradle app/build.gradle.kts \
+            --versions-toml gradle/libs.versions.toml \
+            --expected-app-id "$EXPECTED_APP_ID" \
+            --expected-tv-app-id "$EXPECTED_TV_APP_ID" \
+            --expected-version-name "$EXPECTED_VERSION_NAME" \
+            --expected-version-code "$EXPECTED_VERSION_CODE" \
+            --expected-ndk "$EXPECTED_NDK_VERSION" \
+            --expected-agp "$EXPECTED_AGP_VERSION" \
+            --tag "$TAG"
+
+          missing=()
+          [[ -n "${ISCREEN_KEYSTORE_B64:-}" ]] || missing+=("ISCREEN_KEYSTORE_B64")
+          [[ -n "${ISCREEN_STORE_PASSWORD:-}" ]] || missing+=("ISCREEN_STORE_PASSWORD")
+          [[ -n "${ISCREEN_KEY_ALIAS:-}" ]] || missing+=("ISCREEN_KEY_ALIAS")
+          [[ -n "${ISCREEN_KEY_PASSWORD:-}" ]] || missing+=("ISCREEN_KEY_PASSWORD")
+          [[ -n "${ISCREEN_EXPECTED_CERT_SHA256:-}" ]] || missing+=("ISCREEN_EXPECTED_CERT_SHA256")
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error::Missing required signing secret(s): ${missing[*]}"
+            exit 1
+          fi
+
+          normalized_sha=$(printf '%s' "$ISCREEN_EXPECTED_CERT_SHA256" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')
+          if [[ ! "$normalized_sha" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::ISCREEN_EXPECTED_CERT_SHA256 must be a valid 64-character hex SHA-256 fingerprint."
+            exit 1
+          fi
+
+      - name: Use JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: "zulu"
+          java-version: "21"
+          cache: "gradle"
+
+      - name: Install Android NDK, CMake & Build-Tools
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          "$SDKMANAGER" --install \
+            "ndk;${EXPECTED_NDK_VERSION}" \
+            "cmake;${CMAKE_VERSION}" \
+            "build-tools;${BUILD_TOOLS_VERSION}" > /dev/null
+          echo "$SDK_ROOT/build-tools/${BUILD_TOOLS_VERSION}" >> "$GITHUB_PATH"
+
+      - name: Materialize keystore outside repository
+        env:
+          ISCREEN_KEYSTORE_B64: ${{ secrets.ISCREEN_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          KEYSTORE_DIR="$RUNNER_TEMP/iscreen-signing"
+          mkdir -p "$KEYSTORE_DIR"
+          KEYSTORE_PATH="$KEYSTORE_DIR/release.keystore"
+          printf '%s' "$ISCREEN_KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_PATH"
+          if [[ ! -s "$KEYSTORE_PATH" ]]; then
+            echo "::error::Decoded keystore file is empty."
+            exit 1
+          fi
+          chmod 600 "$KEYSTORE_PATH"
+
+
+      - name: Build signed release AAB, APK & dependency inventory
+        env:
+          ISCREEN_REQUIRE_SIGNING: "true"
+          ISCREEN_KEYSTORE: ${{ runner.temp }}/iscreen-signing/release.keystore
+          ISCREEN_STORE_PASSWORD: ${{ secrets.ISCREEN_STORE_PASSWORD }}
+          ISCREEN_KEY_ALIAS: ${{ secrets.ISCREEN_KEY_ALIAS }}
+          ISCREEN_KEY_PASSWORD: ${{ secrets.ISCREEN_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH
+          SOURCE_DATE_EPOCH="$(git log -1 --pretty=%ct)"
+          chmod +x ./gradlew
+          # lintVitalRelease runs automatically as part of release builds.
+          ./gradlew :app:bundleRelease :app:assembleRelease :app:generateReleaseDependencyInventory --stacktrace
+
+      - name: Validate AAB, APK, cert SHA-256, ABIs, 16K ELF & ZIP alignment
+        env:
+          ISCREEN_EXPECTED_CERT_SHA256: ${{ secrets.ISCREEN_EXPECTED_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release
+          AAB="app/build/outputs/bundle/release/app-release.aab"
+          APK="app/build/outputs/apk/release/app-release.apk"
+          MAPPING="app/build/outputs/mapping/release/mapping.txt"
+          RUNTIME_DEPS="app/build/reports/release/runtime-dependencies.json"
+
+          for f in "$AAB" "$APK" "$MAPPING" "$RUNTIME_DEPS"; do
+            if [[ ! -s "$f" ]]; then
+              echo "::error::Required release output missing or empty: $f"
+              exit 1
+            fi
+          done
+
+          python3 scripts/verify_release_artifacts.py \
+            --aab "$AAB" \
+            --apk "$APK" \
+            --mapping "$MAPPING" \
+            --expected-app-id "$EXPECTED_APP_ID" \
+            --expected-version-name "$EXPECTED_VERSION_NAME" \
+            --expected-version-code "$EXPECTED_VERSION_CODE" \
+            --expected-abis "$EXPECTED_ABIS" \
+            --expected-cert-sha256 "$ISCREEN_EXPECTED_CERT_SHA256" \
+            --report dist/release/verification-report.json
+
+      - name: Package SBOM, mapping & SHA-256 checksums
+        run: |
+          set -euo pipefail
+          cp app/build/outputs/bundle/release/app-release.aab dist/release/app-release.aab
+          cp app/build/outputs/apk/release/app-release.apk dist/release/app-release.apk
+          cp app/build/outputs/mapping/release/mapping.txt dist/release/mapping.txt
+          cp app/build/reports/release/runtime-dependencies.json dist/release/runtime-dependencies.json
+
+          python3 scripts/generate_sbom.py \
+            --runtime-deps dist/release/runtime-dependencies.json \
+            --versions-toml gradle/libs.versions.toml \
+            --cmake app/src/main/cpp/CMakeLists.txt \
+            --gitmodules .gitmodules \
+            --out-dir dist/release
+
+          (
+            cd dist/release
+            rm -f SHA256SUMS.txt
+            LC_ALL=C sha256sum -- * | sort -k2 > SHA256SUMS.txt
+          )
+
+      - name: Remove temporary keystore
+        env:
+          ISCREEN_KEYSTORE: ${{ runner.temp }}/iscreen-signing/release.keystore
+        if: always()
+        run: |
+          set -euo pipefail
+          if [[ -n "${ISCREEN_KEYSTORE:-}" && -f "$ISCREEN_KEYSTORE" ]]; then
+            if command -v shred >/dev/null 2>&1; then
+              shred -u "$ISCREEN_KEYSTORE" || rm -f "$ISCREEN_KEYSTORE"
+            else
+              rm -f "$ISCREEN_KEYSTORE"
+            fi
+          fi
+          rm -rf "$RUNNER_TEMP/iscreen-signing"
+
+      - name: Upload private release artifacts (no auto publish)
+        uses: actions/upload-artifact@v4
+        with:
+          name: iscreen-release-${{ env.EXPECTED_VERSION_NAME }}-${{ env.EXPECTED_VERSION_CODE }}-${{ github.run_number }}
+          if-no-files-found: error
+          retention-days: 90
+          path: dist/release/**

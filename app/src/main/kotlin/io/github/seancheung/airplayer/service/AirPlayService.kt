@@ -29,8 +29,8 @@ import io.github.seancheung.airplayer.renderer.AudioRenderer
 import io.github.seancheung.airplayer.renderer.HlsVideoPlayer
 import io.github.seancheung.airplayer.renderer.ProxyConfig
 import io.github.seancheung.airplayer.renderer.VideoRenderer
+import io.github.seancheung.airplayer.security.ReceiverAccess
 import io.github.seancheung.airplayer.viewmodel.DebugInfo
-import java.net.NetworkInterface
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -247,7 +247,7 @@ class AirPlayService : Service(), RaopCallbackHandler {
 
     // The process-wide queue orders teardown before a replacement service binds the same port.
     // Main owns commands and state publication. A late worker cannot revive a stopped listener.
-    var requested = false
+    @Volatile var requested = false
         private set
     @Volatile private var generation = 0L
 
@@ -289,10 +289,12 @@ class AirPlayService : Service(), RaopCallbackHandler {
             acquireMulticastLock()
         }
 
-        val hwAddr = getHwAddr()
+        val identity = ReceiverIdentityStore.loadOrCreate(prefs)
+        val hwAddr = identity.installIdBytes()
         val keyFile = filesDir.resolve("airplay.pem").absolutePath
         val nohold = prefs.getBoolean(Prefs.ALLOW_NEW_CONN, Prefs.DEF_ALLOW_NEW_CONN)
         val requirePin = prefs.getBoolean(Prefs.REQUIRE_PIN, Prefs.DEF_REQUIRE_PIN)
+        ReceiverAccess.configure(this, requirePin)
 
         nativeHandle = NativeBridge.nativeInit(this, hwAddr, effectiveName, keyFile, nohold, requirePin)
         if (nativeHandle == 0L) {
@@ -370,7 +372,7 @@ class AirPlayService : Service(), RaopCallbackHandler {
         if (!requirePin && android.os.Build.VERSION.SDK_INT >= 28) {
             runCatching {
                 val musicName = "$resolvedName Music"
-                val musicId = musicDeviceId(hwAddr)
+                val musicId = identity.musicDeviceId
                 lateinit var receiver: MusicReceiver
                 receiver = MusicReceiver(
                     musicName,
@@ -433,6 +435,7 @@ class AirPlayService : Service(), RaopCallbackHandler {
     fun stopServer() {
         if (!requested && _serverState.value == ServerState.STOPPED) return
         requested = false
+        ReceiverAccess.cancelAll()
         ++generation
         _serverState.value = ServerState.STOPPED
         _diagnosticsStage.value = DiagnosticsStage.STOPPED
@@ -454,6 +457,7 @@ class AirPlayService : Service(), RaopCallbackHandler {
 
     /** Release native + nsd + renderers + per-session state. Does NOT touch service lifecycle. */
     private fun _teardownSession() {
+        ReceiverAccess.cancelAll()
         expiryHandler.removeCallbacksAndMessages(null)
         musicReceiver?.close()
         musicReceiver = null
@@ -740,8 +744,13 @@ class AirPlayService : Service(), RaopCallbackHandler {
 
     // AirPlay video (HLS) callbacks — fired from native http threads, marshalled by HlsVideoPlayer
 
-    override fun onVideoPlay(location: String, startPosition: Float) {
-        val safeUrl = HlsVideoPlayer.sanitizeVideoUrl(location)
+    override fun onAccessRequest(peer: String, connection: Long): Boolean =
+        requested && ReceiverAccess.request(peer, connection) && requested
+
+    override fun onAccessClosed(connection: Long) = ReceiverAccess.close(connection)
+
+    override fun onVideoPlay(location: String, startPosition: Float, peer: String?, internalRelay: Boolean) {
+        val safeUrl = HlsVideoPlayer.sanitizeVideoUrl(location, internalRelay, peer)
         if (safeUrl == null) {
             log("Rejected unsafe/invalid video URL")
             _diagnosticsStage.value = DiagnosticsStage.ERROR_CODEC
@@ -752,7 +761,7 @@ class AirPlayService : Service(), RaopCallbackHandler {
         directFrameSeen = false
         mediaCoordinator.onVideoPlay(detail)
         resetMirror()
-        hlsVideoPlayer.play(safeUrl, startPosition)
+        hlsVideoPlayer.play(safeUrl, startPosition, internalRelay, peer)
     }
 
     override fun onVideoScrub(position: Float) {
@@ -969,32 +978,6 @@ class AirPlayService : Service(), RaopCallbackHandler {
         audioVolume = (audioRenderer.volume * 100).toInt(),
         connections = _connectionCount.value,
     )
-
-    // helpers
-
-    private fun musicDeviceId(hwAddr: ByteArray): String {
-        // Use a separate locally administered unicast ID for the music service.
-        val bytes = hwAddr.copyOf()
-        bytes[0] = ((bytes[0].toInt() or 0x02) and 0xFE).toByte()
-        bytes[5] = (bytes[5].toInt() xor 0x01).toByte()
-        return bytes.joinToString(":") { "%02X".format(it) }
-    }
-
-    private fun getHwAddr(): ByteArray {
-        try {
-            val interfaces = NetworkInterface.getNetworkInterfaces()
-            for (iface in interfaces) {
-                if (iface.name.startsWith("wlan") || iface.name.startsWith("eth")) {
-                    val mac = iface.hardwareAddress
-                    if (mac != null && mac.size == 6) return mac
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to get hardware address", e)
-        }
-        // fallback: random-ish address
-        return byteArrayOf(0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0xDD.toByte(), 0xEE.toByte(), 0xFF.toByte())
-    }
 
     enum class DiagnosticsStage {
         STOPPED,

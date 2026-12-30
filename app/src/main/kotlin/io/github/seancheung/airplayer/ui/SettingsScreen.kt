@@ -1,10 +1,19 @@
 package io.github.seancheung.airplayer.ui
 
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -58,6 +67,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -74,6 +84,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -81,7 +92,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.seancheung.airplayer.Prefs
 import io.github.seancheung.airplayer.R
+import io.github.seancheung.airplayer.service.AirPlayService.ServerState
+import io.github.seancheung.airplayer.service.ReceiverIdentityStore
 import io.github.seancheung.airplayer.viewmodel.MainViewModel
 import kotlin.math.roundToInt
 
@@ -98,30 +112,59 @@ private val TextSecondary = Color(0xFF9EABB8)
 private val TextSection = Color(0xFF8899A8)
 private val DividerSubtle = Color(0x16FFFFFF)
 private val BorderSubtle = Color(0x24FFFFFF)
+private val WarningAmber = Color(0xFFFFC857)
+private val WarningTint = Color(0x1FFFC857)
+private val WarningBorder = Color(0x55FFC857)
+private val InfoTint = Color(0x128CF5CA)
+
+private const val PREF_ALLOW_ANYONE = "allow_anyone"
+private const val DEF_ALLOW_ANYONE = false
+
+private enum class AccessMode(
+    @StringRes val titleRes: Int,
+    @StringRes val descRes: Int
+) {
+    ASK_EACH_SESSION(R.string.access_mode_ask_title, R.string.access_mode_ask_desc),
+    ALLOW_ANYONE(R.string.access_mode_allow_anyone_title, R.string.access_mode_allow_anyone_desc),
+    REQUIRE_PIN(R.string.access_mode_pin_title, R.string.access_mode_pin_desc)
+}
+
+private fun resolveAccessMode(requirePin: Boolean, allowAnyone: Boolean): AccessMode = when {
+    requirePin -> AccessMode.REQUIRE_PIN
+    allowAnyone -> AccessMode.ALLOW_ANYONE
+    else -> AccessMode.ASK_EACH_SESSION
+}
+
+private data class DocumentViewerRequest(
+    val title: String,
+    val subtitle: String? = null,
+    val assetPath: String
+)
 
 private enum class SettingsCategory(
-    val label: String,
+    @StringRes val labelRes: Int,
     val icon: ImageVector
 ) {
-    APPEARANCE("Appearance", Icons.Filled.Palette),
-    SERVER("Server", Icons.Filled.Dns),
-    DISPLAY("Display", Icons.Filled.Tv),
-    ADVANCED("Advanced", Icons.Filled.Tune),
-    DEVELOPER("Developer", Icons.Filled.Code),
-    CREDITS("Credits", Icons.Filled.Info)
+    APPEARANCE(R.string.cat_appearance, Icons.Filled.Palette),
+    SERVER(R.string.cat_server, Icons.Filled.Dns),
+    SECURITY_PRIVACY(R.string.cat_security_privacy, Icons.Filled.Security),
+    DISPLAY(R.string.cat_display, Icons.Filled.Tv),
+    ADVANCED(R.string.cat_advanced, Icons.Filled.Tune),
+    DEVELOPER(R.string.cat_developer, Icons.Filled.Code),
+    CREDITS(R.string.cat_credits, Icons.Filled.Info)
 }
 
 private data class ThemeOption(
     val key: String,
-    val label: String,
+    @StringRes val labelRes: Int,
     val icon: ImageVector
 )
 
 private val ThemeOptions = listOf(
-    ThemeOption("tape", "Sunday Tapes", Icons.Filled.Radio),
-    ThemeOption("disc", "Moonlight Hi-Fi", Icons.Filled.Album),
-    ThemeOption("frame", "Sunroom", Icons.Filled.WbSunny),
-    ThemeOption("phosphor", "Phosphor", Icons.Filled.GraphicEq)
+    ThemeOption("tape", R.string.theme_sunday_tapes, Icons.Filled.Radio),
+    ThemeOption("disc", R.string.theme_moonlight_hifi, Icons.Filled.Album),
+    ThemeOption("frame", R.string.theme_sunroom, Icons.Filled.WbSunny),
+    ThemeOption("phosphor", R.string.theme_phosphor, Icons.Filled.GraphicEq)
 )
 
 @Composable
@@ -130,11 +173,56 @@ fun SettingsScreen(
     onBack: () -> Unit = {},
     onOpenLogs: () -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val prefs = remember(context) {
+        context.applicationContext.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+    }
     var selectedCategory by remember { mutableStateOf(SettingsCategory.APPEARANCE) }
+    var activeDocument by remember { mutableStateOf<DocumentViewerRequest?>(null) }
+
+    val requirePin by viewModel.requirePin.collectAsState()
+    val serverState by viewModel.serverState.collectAsState()
+    var allowAnyone by remember(prefs) {
+        mutableStateOf(prefs.getBoolean(PREF_ALLOW_ANYONE, DEF_ALLOW_ANYONE))
+    }
+
+    DisposableEffect(prefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
+            if (key == PREF_ALLOW_ANYONE || key == null) {
+                allowAnyone = sp.getBoolean(PREF_ALLOW_ANYONE, DEF_ALLOW_ANYONE)
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        allowAnyone = prefs.getBoolean(PREF_ALLOW_ANYONE, DEF_ALLOW_ANYONE)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    val currentAccessMode = resolveAccessMode(requirePin, allowAnyone)
+
+    fun applyAccessMode(target: AccessMode) {
+        val nextRequirePin = target == AccessMode.REQUIRE_PIN
+        val nextAllowAnyone = target == AccessMode.ALLOW_ANYONE
+        if (nextRequirePin == requirePin && nextAllowAnyone == allowAnyone) return
+        // Commit both flags atomically before updating ViewModel and restarting
+        // so the receiver cannot observe a transient open state.
+        prefs.edit()
+            .putBoolean(Prefs.REQUIRE_PIN, nextRequirePin)
+            .putBoolean(PREF_ALLOW_ANYONE, nextAllowAnyone)
+            .apply()
+        allowAnyone = nextAllowAnyone
+        viewModel.setRequirePin(nextRequirePin)
+        if (serverState != ServerState.STOPPED) {
+            viewModel.restartServer()
+        }
+    }
 
     // Default D-pad focus on the first category so opening Settings never pops the IME.
     val initialFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { initialFocus.requestFocus() } }
+    LaunchedEffect(activeDocument == null) {
+        if (activeDocument == null) {
+            runCatching { initialFocus.requestFocus() }
+        }
+    }
 
     MaterialTheme(
         colorScheme = MaterialTheme.colorScheme.copy(
@@ -149,80 +237,122 @@ fun SettingsScreen(
         )
     ) {
         CompositionLocalProvider(LocalContentColor provides TextPrimary) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(BgMatte)
-            ) {
-                // Minimal top bar: Back + Settings title + Logs
-                Row(
+            val openDoc = activeDocument
+            if (openDoc != null) {
+                OfflineTextViewer(
+                    title = openDoc.title,
+                    subtitle = openDoc.subtitle,
+                    assetPath = openDoc.assetPath,
+                    onClose = { activeDocument = null }
+                )
+            } else {
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 28.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .fillMaxSize()
+                        .background(BgMatte)
                 ) {
-                    TvIconButton(
-                        onClick = onBack,
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = TextPrimary
-                    )
-                    Text(
-                        text = stringResource(R.string.tab_settings),
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.3.sp
-                        ),
-                        color = TextPrimary,
+                    // Minimal top bar: Back + Settings title + Logs
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .padding(start = 12.dp)
-                    )
-                    TvIconButton(
-                        onClick = onOpenLogs,
-                        imageVector = Icons.AutoMirrored.Filled.Article,
-                        contentDescription = stringResource(R.string.tab_logs),
-                        tint = TextPrimary
-                    )
-                }
-
-                HorizontalDivider(thickness = 1.dp, color = DividerSubtle)
-
-                // Master-detail 10-foot layout: fixed narrow left rail + single selected detail pane
-                Row(modifier = Modifier.fillMaxSize()) {
-                    // Left category rail
-                    Column(
-                        modifier = Modifier
-                            .width(236.dp)
-                            .fillMaxHeight()
-                            .padding(horizontal = 16.dp, vertical = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 28.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SettingsCategory.entries.forEachIndexed { index, category ->
-                            CategoryRailItem(
-                                category = category,
-                                selected = selectedCategory == category,
-                                onSelect = { selectedCategory = category },
-                                modifier = if (index == 0) Modifier.focusRequester(initialFocus) else Modifier
-                            )
-                        }
+                        TvIconButton(
+                            onClick = onBack,
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.cd_back),
+                            tint = TextPrimary
+                        )
+                        Text(
+                            text = stringResource(R.string.tab_settings),
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.3.sp
+                            ),
+                            color = TextPrimary,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 12.dp)
+                        )
+                        TvIconButton(
+                            onClick = onOpenLogs,
+                            imageVector = Icons.AutoMirrored.Filled.Article,
+                            contentDescription = stringResource(R.string.tab_logs),
+                            tint = TextPrimary
+                        )
                     }
 
-                    VerticalDivider(thickness = 1.dp, color = DividerSubtle)
+                    HorizontalDivider(thickness = 1.dp, color = DividerSubtle)
 
-                    // Right detail area: renders ONLY the selected category
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                    ) {
-                        when (selectedCategory) {
-                            SettingsCategory.APPEARANCE -> AppearanceSettings(viewModel)
-                            SettingsCategory.SERVER -> ServerSettings(viewModel)
-                            SettingsCategory.DISPLAY -> DisplaySettings(viewModel)
-                            SettingsCategory.ADVANCED -> AdvancedSettings(viewModel)
-                            SettingsCategory.DEVELOPER -> DeveloperSettings(viewModel)
-                            SettingsCategory.CREDITS -> CreditsScreen()
+                    // Master-detail 10-foot layout: fixed narrow left rail + single selected detail pane
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        // Left category rail
+                        Column(
+                            modifier = Modifier
+                                .width(236.dp)
+                                .fillMaxHeight()
+                                .padding(horizontal = 16.dp, vertical = 20.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SettingsCategory.entries.forEachIndexed { index, category ->
+                                CategoryRailItem(
+                                    category = category,
+                                    selected = selectedCategory == category,
+                                    onSelect = { selectedCategory = category },
+                                    modifier = if (index == 0) Modifier.focusRequester(initialFocus) else Modifier
+                                )
+                            }
+                        }
+
+                        VerticalDivider(thickness = 1.dp, color = DividerSubtle)
+
+                        // Right detail area: renders ONLY the selected category
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        ) {
+                            when (selectedCategory) {
+                                SettingsCategory.APPEARANCE -> AppearanceSettings(viewModel)
+                                SettingsCategory.SERVER -> ServerSettings(
+                                    viewModel = viewModel,
+                                    currentAccessMode = currentAccessMode,
+                                    onOpenSecurityPrivacy = {
+                                        selectedCategory = SettingsCategory.SECURITY_PRIVACY
+                                    }
+                                )
+                                SettingsCategory.SECURITY_PRIVACY -> SecurityPrivacySettings(
+                                    currentAccessMode = currentAccessMode,
+                                    serverState = serverState,
+                                    onSelectAccessMode = ::applyAccessMode,
+                                    onResetIdentity = {
+                                        ReceiverIdentityStore.reset(context)
+                                        if (serverState != ServerState.STOPPED) {
+                                            viewModel.restartServer()
+                                        }
+                                    },
+                                    onOpenPrivacyPolicy = { title, assetPath ->
+                                        activeDocument = DocumentViewerRequest(
+                                            title = title,
+                                            subtitle = assetPath,
+                                            assetPath = assetPath
+                                        )
+                                    }
+                                )
+                                SettingsCategory.DISPLAY -> DisplaySettings(viewModel)
+                                SettingsCategory.ADVANCED -> AdvancedSettings(viewModel)
+                                SettingsCategory.DEVELOPER -> DeveloperSettings(viewModel)
+                                SettingsCategory.CREDITS -> CreditsScreen(
+                                    onOpenDocument = { title, subtitle, assetPath ->
+                                        activeDocument = DocumentViewerRequest(
+                                            title = title,
+                                            subtitle = subtitle,
+                                            assetPath = assetPath
+                                        )
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -252,9 +382,12 @@ private fun AppearanceSettings(viewModel: MainViewModel) {
 }
 
 @Composable
-private fun ServerSettings(viewModel: MainViewModel) {
+private fun ServerSettings(
+    viewModel: MainViewModel,
+    currentAccessMode: AccessMode,
+    onOpenSecurityPrivacy: () -> Unit
+) {
     val serverName by viewModel.serverName.collectAsState()
-    val requirePin by viewModel.requirePin.collectAsState()
     val allowNewConn by viewModel.allowNewConn.collectAsState()
     val autoStart by viewModel.autoStart.collectAsState()
     DetailList {
@@ -277,12 +410,34 @@ private fun ServerSettings(viewModel: MainViewModel) {
         }
         item(key = "connection_group") {
             SettingGroupCard(title = stringResource(R.string.section_connection)) {
-                SwitchSettingRow(
-                    title = stringResource(R.string.setting_require_pin),
-                    description = stringResource(R.string.setting_require_pin_desc),
-                    checked = requirePin,
-                    onCheckedChange = { viewModel.setRequirePin(it) }
-                )
+                ClickableSettingRow(onClick = onOpenSecurityPrivacy) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.setting_access_mode_summary),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = stringResource(R.string.setting_access_mode_summary_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalContentColor.current.copy(alpha = 0.72f)
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = stringResource(currentAccessMode.titleRes),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = LocalContentColor.current.copy(alpha = 0.90f)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = LocalContentColor.current.copy(alpha = 0.72f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
                 RowDivider()
                 SwitchSettingRow(
                     title = stringResource(R.string.setting_allow_new_conn),
@@ -296,6 +451,309 @@ private fun ServerSettings(viewModel: MainViewModel) {
 }
 
 @Composable
+private fun SecurityPrivacySettings(
+    currentAccessMode: AccessMode,
+    serverState: ServerState,
+    onSelectAccessMode: (AccessMode) -> Unit,
+    onResetIdentity: () -> Unit,
+    onOpenPrivacyPolicy: (title: String, assetPath: String) -> Unit
+) {
+    var confirmAllowAnyone by remember { mutableStateOf(false) }
+    var confirmResetIdentity by remember { mutableStateOf(false) }
+    var resetFeedback by remember { mutableStateOf<String?>(null) }
+
+    val privacyPolicyTitle = stringResource(R.string.setting_privacy_policy_title)
+    val privacyPolicyAsset = stringResource(R.string.asset_privacy_policy)
+    val resetDoneRestarted = stringResource(R.string.reset_identity_done)
+    val resetDoneStopped = stringResource(R.string.reset_identity_done_stopped)
+
+    DetailList {
+        item(key = "security_access_control") {
+            SettingGroupCard(title = stringResource(R.string.section_access_control)) {
+                AccessMode.entries.forEachIndexed { index, mode ->
+                    AccessModeOptionRow(
+                        title = stringResource(mode.titleRes),
+                        description = stringResource(mode.descRes),
+                        selected = currentAccessMode == mode,
+                        onClick = {
+                            if (mode == AccessMode.ALLOW_ANYONE && currentAccessMode != AccessMode.ALLOW_ANYONE) {
+                                confirmAllowAnyone = true
+                            } else {
+                                onSelectAccessMode(mode)
+                            }
+                        }
+                    )
+                    if (index < AccessMode.entries.lastIndex) {
+                        RowDivider()
+                    }
+                }
+
+                when (currentAccessMode) {
+                    AccessMode.ALLOW_ANYONE -> {
+                        Spacer(Modifier.height(6.dp))
+                        InlineNoticeBanner(
+                            text = stringResource(R.string.access_mode_allow_anyone_warning),
+                            isWarning = true
+                        )
+                    }
+                    AccessMode.REQUIRE_PIN -> {
+                        Spacer(Modifier.height(6.dp))
+                        InlineNoticeBanner(
+                            text = stringResource(R.string.access_mode_pin_warning),
+                            isWarning = true
+                        )
+                    }
+                    AccessMode.ASK_EACH_SESSION -> Unit
+                }
+
+                Spacer(Modifier.height(6.dp))
+                InlineNoticeBanner(
+                    text = stringResource(R.string.access_mode_no_remembered) +
+                        "\n" + stringResource(R.string.access_mode_restart_note),
+                    isWarning = false
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+        }
+
+        item(key = "security_identity_policy") {
+            SettingGroupCard(title = stringResource(R.string.section_identity_and_policy)) {
+                ClickableSettingRow(onClick = { confirmResetIdentity = true }) {
+                    Icon(
+                        imageVector = Icons.Filled.RestartAlt,
+                        contentDescription = null,
+                        tint = LocalContentColor.current,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.setting_reset_identity_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = resetFeedback ?: stringResource(R.string.setting_reset_identity_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalContentColor.current.copy(alpha = 0.78f)
+                        )
+                    }
+                }
+                RowDivider()
+                ClickableSettingRow(
+                    onClick = { onOpenPrivacyPolicy(privacyPolicyTitle, privacyPolicyAsset) }
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Description,
+                        contentDescription = null,
+                        tint = LocalContentColor.current,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = privacyPolicyTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = stringResource(R.string.setting_privacy_policy_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalContentColor.current.copy(alpha = 0.78f)
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = LocalContentColor.current.copy(alpha = 0.72f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    if (confirmAllowAnyone) {
+        val cancelFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) { runCatching { cancelFocus.requestFocus() } }
+        ConfirmActionDialog(
+            title = stringResource(R.string.dialog_allow_anyone_title),
+            body = stringResource(R.string.dialog_allow_anyone_body),
+            confirmLabel = stringResource(R.string.btn_enable_allow_anyone),
+            cancelFocusRequester = cancelFocus,
+            onConfirm = {
+                confirmAllowAnyone = false
+                onSelectAccessMode(AccessMode.ALLOW_ANYONE)
+            },
+            onDismiss = { confirmAllowAnyone = false }
+        )
+    }
+
+    if (confirmResetIdentity) {
+        val cancelFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) { runCatching { cancelFocus.requestFocus() } }
+        ConfirmActionDialog(
+            title = stringResource(R.string.dialog_reset_identity_title),
+            body = stringResource(R.string.dialog_reset_identity_body),
+            confirmLabel = stringResource(R.string.btn_reset_identity),
+            cancelFocusRequester = cancelFocus,
+            onConfirm = {
+                confirmResetIdentity = false
+                onResetIdentity()
+                resetFeedback = if (serverState != ServerState.STOPPED) {
+                    resetDoneRestarted
+                } else {
+                    resetDoneStopped
+                }
+            },
+            onDismiss = { confirmResetIdentity = false }
+        )
+    }
+}
+
+@Composable
+private fun AccessModeOptionRow(
+    title: String,
+    description: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(10.dp)
+    val bgColor = when {
+        focused -> FocusMint
+        selected -> SelectedTint
+        else -> Color.Transparent
+    }
+    val fgColor = if (focused) InkDark else TextPrimary
+    val iconTint = when {
+        focused -> InkDark
+        selected -> FocusMint
+        else -> TextSecondary
+    }
+    val borderMod = if (selected && !focused) {
+        Modifier.border(1.dp, FocusMint.copy(alpha = 0.45f), shape)
+    } else {
+        Modifier
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .clip(shape)
+            .onFocusChanged { focused = it.isFocused }
+            .background(bgColor, shape)
+            .then(borderMod)
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = if (selected) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+            contentDescription = if (selected) stringResource(R.string.cd_selected) else null,
+            tint = iconTint,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
+                color = fgColor
+            )
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = fgColor.copy(alpha = if (focused) 0.78f else 0.72f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun InlineNoticeBanner(
+    text: String,
+    isWarning: Boolean
+) {
+    val shape = RoundedCornerShape(10.dp)
+    val bg = if (isWarning) WarningTint else InfoTint
+    val border = if (isWarning) WarningBorder else DividerSubtle
+    val fg = if (isWarning) WarningAmber else TextSecondary
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 2.dp)
+            .clip(shape)
+            .background(bg, shape)
+            .border(1.dp, border, shape)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = if (isWarning) Icons.Filled.Warning else Icons.Filled.Info,
+            contentDescription = null,
+            tint = if (isWarning) WarningAmber else FocusMint,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(18.dp)
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = fg
+        )
+    }
+}
+
+@Composable
+private fun ConfirmActionDialog(
+    title: String,
+    body: String,
+    confirmLabel: String,
+    cancelFocusRequester: FocusRequester,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfacePanel,
+        titleContentColor = TextPrimary,
+        textContentColor = TextSecondary,
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        },
+        confirmButton = {
+            TvButton(onClick = onConfirm) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TvButton(
+                onClick = onDismiss,
+                modifier = Modifier.focusRequester(cancelFocusRequester)
+            ) {
+                Text(stringResource(R.string.btn_cancel))
+            }
+        }
+    )
+}
+
+@Composable
 private fun DisplaySettings(viewModel: MainViewModel) {
     val idlePreview by viewModel.idlePreview.collectAsState()
     val autoFullscreen by viewModel.autoFullscreen.collectAsState()
@@ -303,7 +761,7 @@ private fun DisplaySettings(viewModel: MainViewModel) {
     val overscanned by viewModel.overscanned.collectAsState()
     DetailList {
         item(key = "display_video_group") {
-            SettingGroupCard(title = "Screen & Mirroring") {
+            SettingGroupCard(title = stringResource(R.string.group_screen_mirroring)) {
                 SwitchSettingRow(
                     title = stringResource(R.string.setting_idle_preview),
                     description = stringResource(R.string.setting_idle_preview_desc),
@@ -327,7 +785,7 @@ private fun DisplaySettings(viewModel: MainViewModel) {
             }
         }
         item(key = "display_audio_group") {
-            SettingGroupCard(title = "Audio Playback") {
+            SettingGroupCard(title = stringResource(R.string.group_audio_playback)) {
                 SwitchSettingRow(
                     title = stringResource(R.string.setting_auto_audio_mode),
                     description = stringResource(R.string.setting_auto_audio_mode_desc),
@@ -357,7 +815,7 @@ private fun AdvancedSettings(viewModel: MainViewModel) {
     val swAlacEnabled by viewModel.swAlacEnabled.collectAsState()
     DetailList {
         item(key = "advanced_stream_group") {
-            SettingGroupCard(title = "Network & Stream") {
+            SettingGroupCard(title = stringResource(R.string.group_network_stream)) {
                 TextSettingRow(
                     title = stringResource(R.string.setting_server_port),
                     description = stringResource(R.string.setting_server_port_desc),
@@ -429,7 +887,7 @@ private fun AdvancedSettings(viewModel: MainViewModel) {
         }
 
         item(key = "advanced_proxy_group") {
-            SettingGroupCard(title = "Proxy") {
+            SettingGroupCard(title = stringResource(R.string.group_proxy)) {
                 SwitchSettingRow(
                     title = stringResource(R.string.setting_proxy),
                     description = stringResource(R.string.setting_proxy_desc),
@@ -468,7 +926,7 @@ private fun AdvancedSettings(viewModel: MainViewModel) {
         }
 
         item(key = "advanced_audio_group") {
-            SettingGroupCard(title = "Audio Codecs") {
+            SettingGroupCard(title = stringResource(R.string.group_audio_codecs)) {
                 SwitchSettingRow(
                     title = stringResource(R.string.setting_alac),
                     description = stringResource(R.string.setting_alac_desc),
@@ -520,30 +978,30 @@ private fun DeveloperSettings(viewModel: MainViewModel) {
 
         if (developerOptions) {
             item(key = "developer_decoder_group") {
-                SettingGroupCard(title = "Decoder & Frame Pacing") {
+                SettingGroupCard(title = stringResource(R.string.group_decoder_frame_pacing)) {
                     SwitchSettingRow(
-                        title = stringResource(R.string.setting_key_allow_frame_drop),
+                        title = stringResource(R.string.setting_dev_allow_frame_drop_label),
                         description = stringResource(R.string.setting_key_allow_frame_drop_desc),
                         checked = keyAllowFrameDrop,
                         onCheckedChange = { viewModel.setKeyAllowFrameDrop(it) }
                     )
                     RowDivider()
                     SwitchSettingRow(
-                        title = stringResource(R.string.setting_enforce_sdr),
+                        title = stringResource(R.string.setting_dev_enforce_sdr_label),
                         description = stringResource(R.string.setting_enforce_sdr_desc),
                         checked = enforceSdr,
                         onCheckedChange = { viewModel.setEnforceSdr(it) }
                     )
                     RowDivider()
                     SwitchSettingRow(
-                        title = stringResource(R.string.setting_realtime_decoder_priority),
+                        title = stringResource(R.string.setting_dev_realtime_priority_label),
                         description = stringResource(R.string.setting_realtime_decoder_priority_desc),
                         checked = realtimeDecoderPriority,
                         onCheckedChange = { viewModel.setRealtimeDecoderPriority(it) }
                     )
                     RowDivider()
                     SwitchSettingRow(
-                        title = stringResource(R.string.setting_operating_rate_hint),
+                        title = stringResource(R.string.setting_dev_operating_rate_label),
                         description = stringResource(R.string.setting_operating_rate_hint_desc),
                         checked = operatingRateHint,
                         onCheckedChange = { viewModel.setOperatingRateHint(it) }
@@ -559,7 +1017,7 @@ private fun DeveloperSettings(viewModel: MainViewModel) {
             }
 
             item(key = "developer_audio_group") {
-                SettingGroupCard(title = "Audio Timing") {
+                SettingGroupCard(title = stringResource(R.string.group_audio_timing)) {
                     SwitchSettingRow(
                         title = stringResource(R.string.setting_audio_delay),
                         description = stringResource(R.string.setting_audio_delay_desc),
@@ -608,7 +1066,7 @@ private fun DeveloperSettings(viewModel: MainViewModel) {
             }
 
             item(key = "developer_diagnostics_group") {
-                SettingGroupCard(title = "Diagnostics") {
+                SettingGroupCard(title = stringResource(R.string.group_diagnostics)) {
                     SwitchSettingRow(
                         title = stringResource(R.string.setting_debug_overlay),
                         description = stringResource(R.string.setting_debug_overlay_desc),
@@ -671,7 +1129,7 @@ private fun CategoryRailItem(
             modifier = Modifier.size(20.dp)
         )
         Text(
-            text = category.label,
+            text = stringResource(category.labelRes),
             style = MaterialTheme.typography.titleMedium.copy(
                 fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium
             ),
@@ -779,9 +1237,9 @@ private fun ThemeSelectorGrid(value: String, onValueChange: (String) -> Unit) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Icon(option.icon, null, Modifier.size(20.dp), tint = tint)
-                            Text(option.label, Modifier.weight(1f), color = tint,
+                            Text(stringResource(option.labelRes), Modifier.weight(1f), color = tint,
                                 fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                            if (chosen) Icon(Icons.Filled.CheckCircle, "Selected", Modifier.size(20.dp),
+                            if (chosen) Icon(Icons.Filled.CheckCircle, stringResource(R.string.cd_selected), Modifier.size(20.dp),
                                 tint = if (focused) InkDark else FocusMint)
                         }
                     }
@@ -1160,7 +1618,7 @@ private fun SettingSlider(
         ) {
             StepButton(
                 icon = Icons.Filled.Remove,
-                contentDescription = "Decrease $label",
+                contentDescription = stringResource(R.string.cd_decrease, label),
                 onClick = {
                     val next = (value - stepSize).coerceIn(valueRange.start, valueRange.endInclusive)
                     onValueChange(next)
@@ -1186,7 +1644,7 @@ private fun SettingSlider(
             )
             StepButton(
                 icon = Icons.Filled.Add,
-                contentDescription = "Increase $label",
+                contentDescription = stringResource(R.string.cd_increase, label),
                 onClick = {
                     val next = (value + stepSize).coerceIn(valueRange.start, valueRange.endInclusive)
                     onValueChange(next)

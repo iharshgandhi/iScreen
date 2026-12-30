@@ -1,0 +1,1576 @@
+--- a/lib/raop.h
++++ b/lib/raop.h
+@@ -104,7 +104,8 @@
+     void  (*export_dacp) (void *cls, const char *active_remote, const char *dacp_id);
+     int   (*video_set_codec)(void *cls, video_codec_t codec);
+     /* for HLS video player controls */
+-    void  (*on_video_play) (void *cls, const char *location, const float start_position);
++    void  (*on_video_play) (void *cls, const char *location, const float start_position,
++                            const char *peer, bool internal_relay);
+     void  (*on_video_scrub) (void *cls, const float position);
+     void  (*on_video_rate) (void *cls, const float rate);
+     void  (*on_video_stop) (void *cls);
+@@ -116,6 +117,8 @@
+        X-Apple-Transition. (android-airplay-server addition.) */
+     void  (*on_photo) (void *cls, const char *data, int datalen, const char *asset_key,
+                        const char *action, const char *transition);
++    bool  (*access_request) (void *cls, const char *peer, uint64_t connection_id);
++    void  (*access_closed) (void *cls, uint64_t connection_id);
+ };
+ 
+ typedef struct raop_callbacks_s raop_callbacks_t;
+--- a/lib/airplay_video.c
++++ b/lib/airplay_video.c
+@@ -137,11 +137,12 @@
+ }
+ 
+ void set_apple_session_id(airplay_video_t *airplay_video, const char * apple_session_id, size_t len) {
+-    assert(apple_session_id && len == 36);
++    if (!airplay_video || !apple_session_id || len != 36) {
++        return;
++    }
+     char *str = (char *) calloc(len + 1, sizeof(char));
+     if (!str) {
+-        printf("Memory allocation failed (str)\n");
+-        exit(1);
++        return;
+     }
+     strncpy(str, apple_session_id, len);
+     if (airplay_video->apple_session_id) {
+@@ -152,11 +153,12 @@
+ }
+ 
+ void set_playback_uuid(airplay_video_t *airplay_video, const char *playback_uuid, size_t len) {
+-    assert(playback_uuid && len == 36);
++    if (!airplay_video || !playback_uuid || len != 36) {
++        return;
++    }
+     char *str = (char *) calloc(len + 1, sizeof(char));
+     if (!str) {
+-        printf("Memory allocation failed (str)\n");
+-        exit(1);
++        return;
+     }
+     strncpy(str, playback_uuid, len);
+     if (airplay_video->playback_uuid) {
+--- a/lib/httpd.c
++++ b/lib/httpd.c
+@@ -317,8 +317,10 @@
+     if (local_zone_id != remote_zone_id) {
+         logger_log(httpd->logger, LOGGER_INFO, "ipv6 zone_id mismatch: local_zone_id = %u, remote_zone_id = %u",
+ 		   local_zone_id, remote_zone_id);
+-    }      
+-    assert (local_zone_id == remote_zone_id);
++        shutdown(fd, SHUT_RDWR);
++        CLOSESOCKET(fd);
++        return 0;
++    }
+ 
+     ret = httpd_add_connection(httpd, fd, local, local_len, remote, remote_len, local_zone_id);
+     if (ret == -1) {
+@@ -462,7 +464,10 @@
+             /* If not in the middle of request, allocate one */
+             if (!connection->request) {
+                 connection->request = http_request_init();
+-                assert(connection->request);
++                if (!connection->request) {
++                    httpd_remove_connection(httpd, connection, 0);
++                    continue;
++                }
+                 new_request = 1;
+                 if (connection->type == CONNECTION_TYPE_PTTH) {
+                     http_request_is_reverse(connection->request);
+--- a/lib/pairing.c
++++ b/lib/pairing.c
+@@ -34,6 +34,7 @@
+     unsigned char verifier[SRP_VERIFIER_SIZE];
+     unsigned char session_key[SRP_SESSION_KEY_SIZE];
+     unsigned char private_key[SRP_PRIVATE_KEY_SIZE];
++    bool authenticated;
+ } srp_t;
+ 
+ struct pairing_s {
+@@ -162,16 +163,25 @@
+ pairing_session_handshake(pairing_session_t *session, const unsigned char ecdh_key[X25519_KEY_SIZE],
+                           const unsigned char ed_key[ED25519_KEY_SIZE])
+ {
+-    assert(session);
++    if (!session || !ecdh_key || !ed_key) {
++        return -1;
++    }
+ 
+     if (session->status == STATUS_FINISHED) {
+         return -1;
+     }
+ 
++    if (session->ecdh_theirs) x25519_key_destroy(session->ecdh_theirs);
++    if (session->ed_theirs) ed25519_key_destroy(session->ed_theirs);
++    if (session->ecdh_ours) x25519_key_destroy(session->ecdh_ours);
++
+     session->ecdh_theirs = x25519_key_from_raw(ecdh_key);
+     session->ed_theirs = ed25519_key_from_raw(ed_key);
+ 
+     session->ecdh_ours = x25519_key_generate();
++    if (!session->ecdh_theirs || !session->ed_theirs || !session->ecdh_ours) {
++        return -1;
++    }
+ 
+     x25519_derive_secret(session->ecdh_secret, session->ecdh_ours, session->ecdh_theirs);
+ 
+@@ -243,11 +253,13 @@
+ bool
+ pairing_digest_verify(const char *method, const char * authorization, const char *password) {
+   /* RFC 2617 HTTP md5 Digest password authentication */
++    if (!method || !authorization || !password) {
++        return false;
++    }
+     size_t authlen = strlen(authorization);
+     char *sentence = (char *) malloc(authlen + 1);
+     if (!sentence) {
+-        printf("Memory allocation failure (sentence)\n");
+-        exit(1);
++        return false;
+     }
+     memcpy(sentence, authorization, authlen);
+     *(sentence + authlen) = '\0';
+@@ -295,6 +307,10 @@
+         cnonce = get_token(&cursor, "cnonce", '\"', '\"');
+     }
+     response = get_token(&cursor, "response", '\"', '\"');
++    if (!username || !realm || !nonce || !uri || !response || (qop && (!nc || !cnonce))) {
++        free(sentence);
++        return false;
++    }
+ 
+ #ifdef test_digest
+     printf("username: [%s]  realm: [%s]\n", username, realm);
+@@ -500,6 +516,9 @@
+ int
+ srp_new_user(pairing_session_t *session, pairing_t *pairing, const char *device_id, const char *pin,
+              const char **salt, int *len_salt, const char **pk, int *len_pk) {
++    if (!session || !device_id || !pin || !salt || !len_salt || !pk || !len_pk) {
++        return -1;
++    }
+     if (strlen(device_id) > SRP_USERNAME_SIZE) {
+         return -1;
+     }
+@@ -530,7 +549,7 @@
+                                        (const unsigned char **) &srp_s, &len_s,
+                                        (const unsigned char **) &srp_v, &len_v,
+                                        NULL, NULL);
+-    if (len_s != SRP_SALT_SIZE || len_v != SRP_VERIFIER_SIZE) {
++    if (!srp_s || !srp_v || len_s != SRP_SALT_SIZE || len_v != SRP_VERIFIER_SIZE) {
+         return -3;
+     }
+ 
+@@ -545,6 +564,10 @@
+                                     srp_b, len_b,
+                                     (const unsigned char **) &srp_B, &len_B,
+                                     NULL, NULL, 1);
++    if (!srp_B || len_B <= 0) {
++        return -4;
++    }
++    session->srp->authenticated = false;
+ 
+     *pk = (char *) srp_B;
+     *len_pk = len_B;
+@@ -555,6 +578,9 @@
+ int
+ srp_validate_proof(pairing_session_t *session, pairing_t *pairing, const unsigned char *A,
+                     int len_A, unsigned char *proof, int client_proof_len, int proof_len) {
++    if (!session || !session->srp || !A || len_A <= 0 || !proof || client_proof_len < 20 || proof_len < 64) {
++        return -1;
++    }
+     int authenticated  = 0;
+     const unsigned char *B =  NULL;
+     const unsigned char *b = session->srp->private_key;
+@@ -570,10 +596,15 @@
+                                                     A, len_A,
+                                                     b, len_b,
+                                                     &B, &len_B, NULL, NULL, 1);
++    if (!verifier) {
++        free(session->srp);
++        session->srp = NULL;
++        return -1;
++    }
+ 
+     srp_verifier_verify_session(verifier, proof, &M2);
+     authenticated = srp_verifier_is_authenticated(verifier);
+-    if (authenticated == 0) {
++    if (authenticated == 0 || !M2) {
+         /* HTTP 470 should be sent to client if not verified.*/
+         srp_verifier_delete(verifier);
+         free (session->srp);
+@@ -581,10 +612,14 @@
+         return -1;
+     }
+     session_key = srp_verifier_get_session_key(verifier, &len_K);
+-    if (len_K != SRP_SESSION_KEY_SIZE) {
++    if (!session_key || len_K != SRP_SESSION_KEY_SIZE) {
++        srp_verifier_delete(verifier);
++        free(session->srp);
++        session->srp = NULL;
+         return -2;
+     }
+     memcpy(session->srp->session_key, session_key, len_K);
++    session->srp->authenticated = true;
+     memcpy(proof, M2, proof_len);
+     srp_verifier_delete(verifier);
+     return 0;
+@@ -592,6 +627,9 @@
+ int
+ srp_confirm_pair_setup(pairing_session_t *session, pairing_t *pairing,
+                        unsigned char *epk, unsigned char *auth_tag) {
++    if (!session || !session->srp || !session->srp->authenticated || !pairing || !epk || !auth_tag) {
++        return -1;
++    }
+     unsigned char aesKey[16] = {0}, aesIV[16] = {0};
+     unsigned char hash[SHA512_DIGEST_LENGTH] = {0};
+     unsigned char pk[ED25519_KEY_SIZE] = {0};
+--- a/lib/raop.c
++++ b/lib/raop.c
+@@ -17,6 +17,8 @@
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <string.h>
++#include <strings.h>
++#include <stdatomic.h>
+ #include <assert.h>
+ 
+ #include "raop.h"
+@@ -98,6 +100,12 @@
+     char *lang;
+ };
+ 
++typedef enum {
++    ACCESS_PENDING = 0,
++    ACCESS_APPROVED = 1,
++    ACCESS_DENIED = 2
++} access_state_t;
++
+ struct raop_conn_s {
+     raop_t *raop;
+     raop_ntp_t *raop_ntp;
+@@ -119,18 +127,90 @@
+     char *client_session_id;
+     bool authenticated;
+     bool have_active_remote;
++
++    char peer[64];
++    uint64_t conn_id;
++    access_state_t access_state;
++    bool access_notified;
++    bool pair_setup_pin_ok;
++    bool register_verified;
++    bool pin_verified;
++    unsigned char pin_fail_count;
++    unsigned short challenge_pin;
+ };
+ typedef struct raop_conn_s raop_conn_t;
+ 
++static _Atomic uint64_t g_next_conn_id = 1;
++
+ #include "raop_handlers.h"
+ #include "http_handlers.h"
+ 
++static bool is_loopback_addr(const unsigned char *addr, int len) {
++    static const unsigned char lo6[16] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1};
++    static const unsigned char v4map[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
++    if (!addr) {
++        return false;
++    }
++    if (len == 4) {
++        return addr[0] == 127;
++    }
++    if (len == 16) {
++        if (memcmp(addr, lo6, 16) == 0) {
++            return true;
++        }
++        if (memcmp(addr, v4map, 12) == 0 && addr[12] == 127) {
++            return true;
++        }
++    }
++    return false;
++}
++
++static bool is_loopback_host_header(const char *host) {
++    if (!host || !*host) {
++        return false;
++    }
++    if (host[0] == '[') {
++        if (strncmp(host, "[::1]", 5) != 0) {
++            return false;
++        }
++        const char *rest = host + 5;
++        if (*rest == '\0') {
++            return true;
++        }
++        if (*rest != ':' || rest[1] == '\0') {
++            return false;
++        }
++        for (const char *p = rest + 1; *p; p++) {
++            if (*p < '0' || *p > '9') {
++                return false;
++            }
++        }
++        return true;
++    }
++    const char *colon = strchr(host, ':');
++    size_t name_len = colon ? (size_t)(colon - host) : strlen(host);
++    if (colon) {
++        if (colon[1] == '\0') {
++            return false;
++        }
++        for (const char *p = colon + 1; *p; p++) {
++            if (*p < '0' || *p > '9') {
++                return false;
++            }
++        }
++    }
++    return (name_len == 9 && !strncasecmp(host, "localhost", 9)) ||
++           (name_len == 9 && !strncmp(host, "127.0.0.1", 9));
++}
++
+ static void *
+ conn_init(void *opaque, unsigned char *local, int locallen, unsigned char *remote, int remotelen, unsigned int zone_id) {
+     raop_t *raop = opaque;
+     raop_conn_t *conn = NULL;
+     char ip_address[40] = { '\0' };
+-    assert(raop);
++    if (!raop || !local || !remote || (locallen != 4 && locallen != 16) || (remotelen != 4 && remotelen != 16)) {
++        return NULL;
++    }
+ 
+     conn = calloc(1, sizeof(raop_conn_t));
+     if (!conn) {
+@@ -159,12 +239,28 @@
+     utils_ipaddress_to_string(remotelen, remote, zone_id, ip_address, (int) sizeof(ip_address));
+     logger_log(raop->logger, LOGGER_INFO, "Remote: %s", ip_address);
+ 
++    int peer_len = utils_ipaddress_to_string(remotelen, remote, zone_id, conn->peer, (int) sizeof(conn->peer));
++    if (peer_len <= 0 || peer_len >= (int) sizeof(conn->peer)) {
++        conn->peer[0] = '\0';
++    }
++
+     conn->local = (unsigned char *) malloc(locallen);
+-    assert(conn->local);
++    if (!conn->local) {
++        pairing_session_destroy(conn->session);
++        fairplay_destroy(conn->fairplay);
++        free(conn);
++        return NULL;
++    }
+     memcpy(conn->local, local, locallen);
+ 
+     conn->remote = (unsigned char *) malloc(remotelen);
+-    assert(conn->remote);
++    if (!conn->remote) {
++        free(conn->local);
++        pairing_session_destroy(conn->session);
++        fairplay_destroy(conn->fairplay);
++        free(conn);
++        return NULL;
++    }
+     memcpy(conn->remote, remote, remotelen);
+ 
+     conn->zone_id = zone_id;
+@@ -178,6 +274,16 @@
+     conn->authenticated = false;
+ 
+     conn->have_active_remote = false;
++    conn->conn_id = atomic_fetch_add_explicit(&g_next_conn_id, 1, memory_order_relaxed);
++    if (conn->conn_id == 0) {
++        conn->conn_id = atomic_fetch_add_explicit(&g_next_conn_id, 1, memory_order_relaxed);
++    }
++    conn->access_state = ACCESS_PENDING;
++    conn->access_notified = false;
++    conn->pair_setup_pin_ok = false;
++    conn->register_verified = false;
++    conn->pin_verified = false;
++    conn->pin_fail_count = 0;
+     
+     if (raop->callbacks.conn_init) {
+         raop->callbacks.conn_init(raop->callbacks.cls);
+@@ -233,6 +339,7 @@
+                    num_fields, (int) max_field_len, (int) max_value_len);
+         *response = http_response_create();
+         http_response_init(*response, protocol, 431, "Request Header Fields Too Large");
++        http_response_finish(*response, NULL, 0);
+         return;
+     }
+ 
+@@ -270,75 +377,37 @@
+     bool media_control = iscreen_media_control(url);
+     hls_request = host && !cseq && !client_session_id && !media_control &&
+         !strcmp(method, "GET");
+-    if (media_control && !client_session_id && raop->use_pin) {
+-        *response = http_response_create();
+-        http_response_init(*response, protocol, 403, "Forbidden");
+-        return;
+-    }
+-
+-    if (conn->connection_type == CONNECTION_TYPE_UNKNOWN) {
+-        if (cseq || ble) {
+-            if (httpd_count_connection_type(raop->httpd, CONNECTION_TYPE_RAOP)) {
+-                char ipaddr[40] = { '\0' };
+-                utils_ipaddress_to_string(conn->remotelen, conn->remote, conn->zone_id, ipaddr, (int) (sizeof(ipaddr)));
+-                if (httpd_nohold(raop->httpd)) {
+-                    logger_log(raop->logger, LOGGER_INFO, "*****\"nohold\" feature: switch to new connection request from %s", ipaddr);		  
+-                    httpd_remove_known_connections(raop->httpd);
+-                    if (raop->callbacks.video_reset) {
+-                        raop->callbacks.video_reset(raop->callbacks.cls, RESET_TYPE_NOHOLD);
+-                    }
+-                } else {
+-                    logger_log(raop->logger, LOGGER_WARNING, "rejecting new connection request from %s", ipaddr);
+-                    *response = http_response_create();
+-                    http_response_init(*response, protocol, 409, "Conflict: Server is connected to another client");
+-                    goto finish;
+-                }
++    if (hls_request) {
++        if (!is_loopback_addr(conn->remote, conn->remotelen) || !is_loopback_host_header(host)) {
++            logger_log(raop->logger, LOGGER_WARNING, "rejecting non-loopback HLS request from %s", conn->peer);
++            *response = http_response_create();
++            if (*response) {
++                http_response_init(*response, protocol, 403, "Forbidden");
++                http_response_set_disconnect(*response, 1);
++                http_response_finish(*response, NULL, 0);
+             }
+-            logger_log(raop->logger, LOGGER_DEBUG, "New connection %p identified as Connection type RAOP", ptr);
+-            httpd_set_connection_type(raop->httpd, ptr, CONNECTION_TYPE_RAOP);
+-            conn->connection_type = CONNECTION_TYPE_RAOP;
+-        } else if (client_session_id) {
+-            logger_log(raop->logger, LOGGER_DEBUG, "New connection %p identified as Connection type AirPlay", ptr);            
+-            httpd_set_connection_type(raop->httpd, ptr, CONNECTION_TYPE_AIRPLAY);
+-            conn->connection_type = CONNECTION_TYPE_AIRPLAY;
+-            conn->client_session_id = (char *) calloc(strlen(client_session_id) + 1, sizeof(char));
+-            assert(conn->client_session_id);
+-            memcpy(conn->client_session_id, client_session_id, strlen(client_session_id));
+-            /* airplay video has been requested: shut down any running RAOP udp services */
+-            raop_conn_t *raop_conn = (raop_conn_t *) httpd_get_connection_by_type(raop->httpd, CONNECTION_TYPE_RAOP, 1);
+-            if (raop_conn) {
+-                raop_rtp_mirror_t *raop_rtp_mirror = raop_conn->raop_rtp_mirror;
+-                if (raop_rtp_mirror) {
+-                    logger_log(raop->logger, LOGGER_DEBUG, "New AirPlay connection: stopping RAOP mirror"
+-                               " service on RAOP connection %p", raop_conn);
+-                    raop_rtp_mirror_stop(raop_rtp_mirror);
+-                }
+-
+-                raop_rtp_t *raop_rtp = raop_conn->raop_rtp;
+-                if (raop_rtp) {
+-                    logger_log(raop->logger, LOGGER_DEBUG, "New AirPlay connection: stopping RAOP audio"
+-                               " service on RAOP connection %p", raop_conn);
+-                    raop_rtp_stop(raop_rtp);
+-                }
+-
+-                raop_ntp_t *raop_ntp = raop_conn->raop_ntp;
+-                if (raop_rtp) {
+-                    logger_log(raop->logger, LOGGER_DEBUG, "New AirPlay connection: stopping NTP time"
+-                               " service on RAOP connection %p", raop_conn);
+-                    raop_ntp_stop(raop_ntp);
+-                }
+-            }
+-        } else if (hls_request) {
+-            logger_log(raop->logger, LOGGER_DEBUG, "New connection %p identified as Connection type HLS", ptr);            
++            return;
++        }
++        if (conn->connection_type == CONNECTION_TYPE_UNKNOWN) {
++            logger_log(raop->logger, LOGGER_DEBUG, "New connection %p identified as Connection type HLS", ptr);
+             httpd_set_connection_type(raop->httpd, ptr, CONNECTION_TYPE_HLS);
+             conn->connection_type = CONNECTION_TYPE_HLS;
+-        } else {
+-            logger_log(raop->logger, LOGGER_WARNING, "connection from unknown connection type");
+-        }	  
++        }
++    } else if (conn->connection_type == CONNECTION_TYPE_HLS) {
++        *response = http_response_create();
++        if (*response) {
++            http_response_init(*response, protocol, 403, "Forbidden");
++            http_response_set_disconnect(*response, 1);
++            http_response_finish(*response, NULL, 0);
++        }
++        return;
+     }
+ 
+     /* this response code and message  will be modified by the handler if necessary */
+     *response = http_response_create();
++    if (!*response) {
++        return;
++    }
+     http_response_init(*response, protocol, 200, "OK");
+ 
+     /* is this really necessary? or is it obsolete? (added for all RTSP requests EXCEPT "RECORD") */
+@@ -346,17 +415,6 @@
+ 	    http_response_add_header(*response, "Audio-Jack-Status", "connected; type=digital");
+     }
+ 
+-    if (!conn->have_active_remote) {
+-        const char *active_remote = http_request_get_header(request, "Active-Remote");
+-        if (active_remote) {
+-            conn->have_active_remote = true;
+-            if (raop->callbacks.export_dacp) {
+-                const char *dacp_id = http_request_get_header(request, "DACP-ID");
+-                raop->callbacks.export_dacp(raop->callbacks.cls, active_remote, dacp_id);
+-            }
+-        }
+-    }
+-
+     logger_log(raop->logger, LOGGER_DEBUG, "\n%s %s %s", method, url, protocol);
+     if (!strcmp(url,"/playback-info")) {
+         logger_debug = logger_debug_data;
+@@ -404,51 +462,67 @@
+         free(header_str);
+     }
+     
+-    if (client_session_id) {
++    if (client_session_id && conn->client_session_id) {
+         if (!conn->client_session_id || strcmp(client_session_id, conn->client_session_id)) {
+             http_response_init(*response, protocol, 400, "Bad Request");
+-            return;
++            goto finish;
+         }
+     }
+ 
+     logger_log(raop->logger, LOGGER_DEBUG, "Handling request %s with URL %s", method, url);
+     raop_handler_t handler = NULL;
++    bool pre_auth_allowed = false;
++    bool requires_pin = false;
+     if (!hls_request && !strcmp(protocol, "RTSP/1.0")) {
+         if (!strcmp(method, "POST")) {
+             if (!strcmp(url, "/feedback")) {
+                 handler = &raop_handler_feedback;
++                requires_pin = true;
+             } else if (!strcmp(url, "/pair-pin-start")) {
+                 handler = &raop_handler_pairpinstart;
++                pre_auth_allowed = true;
+             } else if (!strcmp(url, "/pair-setup-pin")) {
+                 handler = &raop_handler_pairsetup_pin;
++                pre_auth_allowed = true;
+             } else if (!strcmp(url, "/pair-setup")) {
+                 handler = &raop_handler_pairsetup;
++                pre_auth_allowed = true;
+             } else if (!strcmp(url, "/pair-verify")) {
+                 handler = &raop_handler_pairverify;
++                pre_auth_allowed = true;
+             } else if (!strcmp(url, "/fp-setup")) {
+                 handler = &raop_handler_fpsetup;
++                pre_auth_allowed = true;
+             } else if (!strcmp(url, "/audioMode")) {
+                 handler = &raop_handler_audiomode;
++                requires_pin = true;
+             }
+         } else if (!strcmp(method, "GET")) {
+             if (strstr(url, "/info")) {
+                 handler = &raop_handler_info;
++                pre_auth_allowed = true;
+             }
+         } else if (!strcmp(method, "OPTIONS")) {
+             handler = &raop_handler_options;
++            pre_auth_allowed = true;
+         } else if (!strcmp(method, "SETUP")) {
+-            raop->hls_pending = false;
+             handler = &raop_handler_setup;
++            requires_pin = true;
+         } else if (!strcmp(method, "GET_PARAMETER")) {
+             handler = &raop_handler_get_parameter;
++            requires_pin = true;
+         } else if (!strcmp(method, "SET_PARAMETER")) {
+             handler = &raop_handler_set_parameter;
++            requires_pin = true;
+         } else if (!strcmp(method, "RECORD")) {
+             handler = &raop_handler_record;
++            requires_pin = true;
+         } else if (!strcmp(method, "FLUSH")) {
+             handler = &raop_handler_flush;
++            requires_pin = true;
+         } else if (!strcmp(method, "TEARDOWN")) {
+             handler = &raop_handler_teardown;
++            requires_pin = true;
+         } else {
+             http_response_init(*response, protocol, 501, "Not Implemented");
+         }
+@@ -456,44 +530,150 @@
+         if (!strcmp(method, "POST")) {
+             if (!strcmp(url, "/reverse")) {
+                 handler = &http_handler_reverse;
++                requires_pin = true;
+             } else if (!strcmp(url, "/play")) {
+                 handler = &http_handler_play;
++                requires_pin = true;
+             } else if (!strncmp (url, "/getProperty?", strlen("/getProperty?"))) {
+                 handler = &http_handler_get_property;
++                requires_pin = true;
+             } else if (!strncmp(url, "/scrub?", strlen("/scrub?"))) {
+                 handler = &http_handler_scrub;
++                requires_pin = true;
+             } else if (!strncmp(url, "/rate?", strlen("/rate?"))) {
+                 handler = &http_handler_rate;
++                requires_pin = true;
+             } else if (!strcmp(url, "/stop")) {
+                 handler = &http_handler_stop;
++                requires_pin = true;
+             } else if (!strcmp(url, "/action")) {
+                 handler = &http_handler_action;
++                requires_pin = true;
+             } else if (!strcmp(url, "/fp-setup2")) {
+                 handler = &http_handler_fpsetup2;
++                requires_pin = true;
+             }
+         } else if (!strcmp(method, "GET")) {
+             if (!strcmp(url, "/server-info")) {
+-                raop->hls_pending = true;
+                 handler = &http_handler_server_info;
++                pre_auth_allowed = true;
+             } else if (!strcmp(url, "/playback-info")) {
+                 handler = &http_handler_playback_info;
++                requires_pin = true;
+             }
+         } else if (!strcmp(method, "PUT")) {
+             if (!strncmp (url, "/setProperty?", strlen("/setProperty?"))) {
+                 handler = &http_handler_set_property;
++                requires_pin = true;
+             } else if (!strcmp(url, "/photo")) {
+                 handler = &http_handler_photo;
++                requires_pin = true;
+             }
+         }
+     } else if (hls_request) {
+         handler = &http_handler_hls;
++        pre_auth_allowed = true;
+     }
+ 
+     if (handler != NULL) {
++        if (!pre_auth_allowed) {
++            if (requires_pin && raop->use_pin && !conn->pin_verified) {
++                logger_log(raop->logger, LOGGER_WARNING, "rejecting unverified PIN-mode request %s %s from %s",
++                           method, url, conn->peer);
++                http_response_init(*response, protocol, 470, "Client Authentication Failure");
++                http_response_set_disconnect(*response, 1);
++                goto finish;
++            }
++            if (conn->access_state == ACCESS_PENDING) {
++                bool allowed = false;
++                conn->access_notified = true;
++                if (raop->callbacks.access_request) {
++                    allowed = raop->callbacks.access_request(raop->callbacks.cls, conn->peer, conn->conn_id);
++                }
++                conn->access_state = allowed ? ACCESS_APPROVED : ACCESS_DENIED;
++            }
++            if (conn->access_state != ACCESS_APPROVED) {
++                logger_log(raop->logger, LOGGER_WARNING, "access denied for %s (conn %llu) on %s %s",
++                           conn->peer, (unsigned long long) conn->conn_id, method, url);
++                http_response_init(*response, protocol, 403, "Forbidden");
++                http_response_set_disconnect(*response, 1);
++                goto finish;
++            }
++            if (conn->connection_type == CONNECTION_TYPE_UNKNOWN) {
++                if (cseq || ble) {
++                    if (httpd_count_connection_type(raop->httpd, CONNECTION_TYPE_RAOP)) {
++                        if (httpd_nohold(raop->httpd)) {
++                            logger_log(raop->logger, LOGGER_INFO, "*****\"nohold\" feature: switch to new connection request from %s", conn->peer);
++                            httpd_remove_known_connections(raop->httpd);
++                            if (raop->callbacks.video_reset) {
++                                raop->callbacks.video_reset(raop->callbacks.cls, RESET_TYPE_NOHOLD);
++                            }
++                        } else {
++                            logger_log(raop->logger, LOGGER_WARNING, "rejecting new connection request from %s", conn->peer);
++                            http_response_init(*response, protocol, 409, "Conflict: Server is connected to another client");
++                            goto finish;
++                        }
++                    }
++                    logger_log(raop->logger, LOGGER_DEBUG, "New connection %p identified as Connection type RAOP", ptr);
++                    httpd_set_connection_type(raop->httpd, ptr, CONNECTION_TYPE_RAOP);
++                    conn->connection_type = CONNECTION_TYPE_RAOP;
++                } else if (!strcmp(protocol, "HTTP/1.1")) {
++                    logger_log(raop->logger, LOGGER_DEBUG, "New connection %p identified as Connection type AirPlay", ptr);
++                    httpd_set_connection_type(raop->httpd, ptr, CONNECTION_TYPE_AIRPLAY);
++                    conn->connection_type = CONNECTION_TYPE_AIRPLAY;
++                    if (client_session_id && !conn->client_session_id) {
++                        conn->client_session_id = (char *) calloc(strlen(client_session_id) + 1, sizeof(char));
++                        if (!conn->client_session_id) {
++                            http_response_init(*response, protocol, 500, "Internal Server Error");
++                            goto finish;
++                        }
++                        memcpy(conn->client_session_id, client_session_id, strlen(client_session_id));
++                    }
++                }
++            }
++            if (handler == &http_handler_play || handler == &http_handler_photo) {
++                /* airplay video/photo has been approved: shut down any running RAOP udp services */
++                raop_conn_t *raop_conn = (raop_conn_t *) httpd_get_connection_by_type(raop->httpd, CONNECTION_TYPE_RAOP, 1);
++                if (raop_conn) {
++                    raop_rtp_mirror_t *raop_rtp_mirror = raop_conn->raop_rtp_mirror;
++                    if (raop_rtp_mirror) {
++                        logger_log(raop->logger, LOGGER_DEBUG, "New AirPlay connection: stopping RAOP mirror"
++                                   " service on RAOP connection %p", raop_conn);
++                        raop_rtp_mirror_stop(raop_rtp_mirror);
++                    }
++                    raop_rtp_t *raop_rtp = raop_conn->raop_rtp;
++                    if (raop_rtp) {
++                        logger_log(raop->logger, LOGGER_DEBUG, "New AirPlay connection: stopping RAOP audio"
++                                   " service on RAOP connection %p", raop_conn);
++                        raop_rtp_stop(raop_rtp);
++                    }
++                    raop_ntp_t *raop_ntp = raop_conn->raop_ntp;
++                    if (raop_ntp) {
++                        logger_log(raop->logger, LOGGER_DEBUG, "New AirPlay connection: stopping NTP time"
++                                   " service on RAOP connection %p", raop_conn);
++                        raop_ntp_stop(raop_ntp);
++                    }
++                }
++            }
++            if (!conn->have_active_remote) {
++                const char *active_remote = http_request_get_header(request, "Active-Remote");
++                if (active_remote) {
++                    conn->have_active_remote = true;
++                    if (raop->callbacks.export_dacp) {
++                        const char *dacp_id = http_request_get_header(request, "DACP-ID");
++                        raop->callbacks.export_dacp(raop->callbacks.cls, active_remote, dacp_id);
++                    }
++                }
++            }
++            if (handler == &raop_handler_setup) {
++                raop->hls_pending = false;
++            }
++        }
+         handler(conn, request, *response, &response_data, &response_datalen);
+     } else {
+         logger_log(raop->logger, LOGGER_INFO,
+                    "Unhandled Client Request: %s %s %s", method, url, protocol);
++        http_response_init(*response, protocol, 404, "Not Found");
+     }
+ 
+     finish:;
+@@ -563,6 +743,9 @@
+     raop_t *raop = conn->raop;
+     logger_log(raop->logger, LOGGER_DEBUG, "Destroying connection");
+ 
++    if (conn->access_notified && raop->callbacks.access_closed) {
++        raop->callbacks.access_closed(raop->callbacks.cls, conn->conn_id);
++    }
+     if (raop->callbacks.conn_destroy) {
+         raop->callbacks.conn_destroy(raop->callbacks.cls);
+     }
+@@ -579,7 +762,7 @@
+         raop_ntp_destroy(conn->raop_ntp);
+     }
+ 
+-    if (raop->callbacks.video_flush) {
++    if (conn->access_state == ACCESS_APPROVED && raop->callbacks.video_flush) {
+         raop->callbacks.video_flush(raop->callbacks.cls);
+     }
+ 
+--- a/lib/raop_handlers.h
++++ b/lib/raop_handlers.h
+@@ -39,7 +39,10 @@
+                   char **response_data, int *response_datalen)
+ {
+     raop_t *raop = conn->raop;
+-    assert(raop->dnssd);
++    if (!raop->dnssd) {
++        http_response_init(response, "RTSP/1.0", 500, "Internal Server Error");
++        return;
++    }
+ 
+     /* There are three possible RTSP/1.0  GET/info requests
+        (1) with a CSeq number and with a plist
+@@ -69,11 +72,17 @@
+         data = http_request_get_data(request, &data_len);
+         //parsing bplist
+         plist_t req_root_node = NULL;
+-        plist_from_bin(data, data_len, &req_root_node);
+-        plist_t req_qualifier_node = plist_dict_get_item(req_root_node, "qualifier");
+-        if (PLIST_IS_ARRAY(req_qualifier_node)) {
+-            plist_t req_string_node = plist_array_get_item(req_qualifier_node, 0);
+-            plist_get_string_val(req_string_node, &qualifier_string);
++        if (data && data_len > 0) {
++            plist_from_bin(data, data_len, &req_root_node);
++        }
++        if (req_root_node && PLIST_IS_DICT(req_root_node)) {
++            plist_t req_qualifier_node = plist_dict_get_item(req_root_node, "qualifier");
++            if (PLIST_IS_ARRAY(req_qualifier_node)) {
++                plist_t req_string_node = plist_array_get_item(req_qualifier_node, 0);
++                if (PLIST_IS_STRING(req_string_node)) {
++                    plist_get_string_val(req_string_node, &qualifier_string);
++                }
++            }
+         }
+         if (qualifier_string) {
+             if (!strcmp(qualifier_string, txtAirPlay )) {
+@@ -254,15 +263,21 @@
+                           char **response_data, int *response_datalen) {
+     raop_t *raop = conn->raop;
+     logger_log(raop->logger, LOGGER_INFO, "client sent PAIR-PIN-START request");
++    if (!raop->use_pin) {
++        http_response_init(response, "RTSP/1.0", 403, "Forbidden");
++        return;
++    }
+     int pin_4 = 0;
+-    if (raop->pin > 9999) {
+-        pin_4 = raop->pin % 10000;
++    if (conn->challenge_pin > 9999) {
++        pin_4 = conn->challenge_pin % 10000;
+     } else {
+         pin_4 = random_pin();
+         if (pin_4 < 0) {
+             logger_log(raop->logger, LOGGER_ERR, "Failed to generate random pin");
++            http_response_init(response, "RTSP/1.0", 500, "Internal Server Error");
++            return;
+         } else {
+-            raop->pin = (unsigned short) pin_4 % 10000;
++            conn->challenge_pin = (unsigned short) pin_4 % 10000;
+         }
+     }
+     char pin[6] = { '\0' };
+@@ -270,7 +285,6 @@
+     if (raop->callbacks.display_pin) {
+          raop->callbacks.display_pin(raop->callbacks.cls, pin);
+     }
+-    logger_log(raop->logger, LOGGER_INFO, "*** CLIENT MUST NOW ENTER PIN = \"%s\" AS AIRPLAY PASSWORD", pin);
+ }
+ 
+ static void
+@@ -278,17 +292,26 @@
+                            http_request_t *request, http_response_t *response,
+                            char **response_data, int *response_datalen) {
+     raop_t *raop = conn->raop;
++    if (!raop->use_pin) {
++        goto authentication_failed;
++    }
++    if (conn->pin_fail_count >= MAX_PW_ATTEMPTS) {
++        http_response_set_disconnect(response, 1);
++        goto authentication_failed;
++    }
+     const char *request_data = NULL;;
+     int request_datalen = 0;
+     bool data_is_plist = false;
+     bool logger_debug = (logger_get_level(raop->logger) >= LOGGER_DEBUG);
+     request_data = http_request_get_data(request, &request_datalen);
+     logger_log(raop->logger, LOGGER_INFO, "client requested pair-setup-pin, datalen = %d", request_datalen);
+-    if (request_datalen > 0) {
++    if (request_data && request_datalen > 0) {
+         char *header_str= NULL; 
+         http_request_get_header_string(request, &header_str);
+-        logger_log(raop->logger, LOGGER_INFO, "request header: %s", header_str);
+-        data_is_plist = (strstr(header_str,"apple-binary-plist") != NULL);
++        if (header_str) {
++            logger_log(raop->logger, LOGGER_INFO, "request header: %s", header_str);
++            data_is_plist = (strstr(header_str,"apple-binary-plist") != NULL);
++        }
+         free(header_str);
+     }
+     if (!data_is_plist) {
+@@ -300,6 +323,10 @@
+     /* process the pair-setup-pin request */
+     plist_t req_root_node = NULL;
+     plist_from_bin(request_data, request_datalen, &req_root_node);
++    if (!req_root_node || !PLIST_IS_DICT(req_root_node)) {
++        plist_free(req_root_node);
++        goto authentication_failed;
++    }
+     plist_t req_method_node = plist_dict_get_item(req_root_node, "method");
+     plist_t req_user_node = plist_dict_get_item(req_root_node, "user");
+     plist_t req_pk_node = plist_dict_get_item(req_root_node, "pk");
+@@ -309,6 +336,8 @@
+   
+     if (PLIST_IS_STRING(req_method_node) && PLIST_IS_STRING(req_user_node)) {
+         /* this is the initial pair-setup-pin request */
++        conn->pair_setup_pin_ok = false;
++        conn->pin_verified = false;
+         const char *salt = NULL;
+         char pin[6] = { '\0' };
+         const char *pk = NULL;
+@@ -316,26 +345,34 @@
+         char *method = NULL;
+         char *user = NULL;
+         plist_get_string_val(req_method_node, &method);
+-        if (strncmp(method, "pin", strlen (method))) {
+-            logger_log(raop->logger, LOGGER_ERR, "error, required method is \"pin\", client requested \"%s\"", method);
+-            free (method);
++        if (!method || strcmp(method, "pin") != 0) {
++            logger_log(raop->logger, LOGGER_ERR, "error, required method is \"pin\", client requested \"%s\"", method ? method : "(null)");
++            plist_mem_free(method);
+             plist_free (req_root_node);
+-            return;
++            goto authentication_failed;
+         }
+         plist_mem_free(method);
+         method = NULL;
+         plist_get_string_val(req_user_node, &user);
++        if (!user || !*user) {
++            plist_mem_free(user);
++            plist_free(req_root_node);
++            goto authentication_failed;
++        }
+         logger_log(raop->logger, LOGGER_INFO, "pair-setup-pin:  device_id = %s", user);
+-        snprintf(pin, 6, "%04u", raop->pin % 10000);
+-        if (raop->pin < 10000) {
+-            raop->pin = 0;
++        if (conn->challenge_pin == 0) {
++            logger_log(raop->logger, LOGGER_ERR, "pair-setup-pin: no active PIN available");
++            plist_mem_free(user);
++            plist_free(req_root_node);
++            goto authentication_failed;
+         }
++        snprintf(pin, 6, "%04u", conn->challenge_pin % 10000);
+         int ret = srp_new_user(conn->session, raop->pairing, (const char *) user,
+                                (const char *) pin, &salt, &len_salt, &pk, &len_pk);
+         plist_mem_free(user);
+         user = NULL;
+         plist_free(req_root_node);
+-        if (ret < 0) {
++        if (ret < 0 || !salt || len_salt <= 0 || !pk || len_pk <= 0) {
+             logger_log(raop->logger, LOGGER_ERR, "failed to create user, err = %d", ret);
+             goto authentication_failed;
+         }
+@@ -358,8 +395,17 @@
+         uint64_t client_proof_len = 0;
+         plist_get_data_val(req_pk_node, &client_pk, &client_pk_len); 
+         plist_get_data_val(req_proof_node, &client_proof, &client_proof_len);
+-        if (client_proof_len != sizeof(proof)) {
++        if (!client_pk || client_pk_len == 0 || client_pk_len > SRP_PK_SIZE ||
++            !client_proof || client_proof_len < 20 || client_proof_len > sizeof(proof)) {
+             logger_log(raop->logger, LOGGER_ERR, "Client Authentication Failure (client_proof_len %d invalid)", (int) client_proof_len);
++            free(client_pk);
++            free(client_proof);
++            plist_free(req_root_node);
++            conn->pair_setup_pin_ok = false;
++            conn->pin_verified = false;
++            conn->pin_fail_count++;
++            conn->challenge_pin = 0;
++            if (conn->pin_fail_count >= MAX_PW_ATTEMPTS) http_response_set_disconnect(response, 1);
+             goto authentication_failed;
+         }
+         if (logger_debug) {
+@@ -367,7 +413,7 @@
+             logger_log(raop->logger, LOGGER_DEBUG, "client SRP6a proof <M> :\n%s", str);	    
+             free (str);
+         }
+-        memcpy(proof, client_proof, sizeof(proof));
++        memcpy(proof, client_proof, (size_t) client_proof_len);
+         free (client_proof);
+         int ret = srp_validate_proof(conn->session, raop->pairing, (const unsigned char *) client_pk,
+                                      (int) client_pk_len, proof, (int) client_proof_len, (int) sizeof(proof));
+@@ -375,6 +421,11 @@
+         plist_free(req_root_node);
+         if (ret < 0) {
+             logger_log(raop->logger, LOGGER_ERR, "Client Authentication Failure (client proof not validated)");
++            conn->pair_setup_pin_ok = false;
++            conn->pin_verified = false;
++            conn->pin_fail_count++;
++            conn->challenge_pin = 0;
++            if (conn->pin_fail_count >= MAX_PW_ATTEMPTS) http_response_set_disconnect(response, 1);
+             goto authentication_failed;
+         }
+         if (logger_debug) {
+@@ -400,10 +451,24 @@
+         int ret = 0;
+         plist_get_data_val(req_epk_node, &client_epk, &client_epk_len); 
+         plist_get_data_val(req_authtag_node, &client_authtag, &client_authtag_len);
++        if (!client_epk || client_epk_len != ED25519_KEY_SIZE ||
++            !client_authtag || client_authtag_len != GCM_AUTHTAG_SIZE) {
++            logger_log(raop->logger, LOGGER_ERR, "pair-pin-setup (step 3): invalid epk/authTag length");
++            free(client_epk);
++            free(client_authtag);
++            plist_free(req_root_node);
++            conn->pair_setup_pin_ok = false;
++            conn->pin_verified = false;
++            conn->pin_fail_count++;
++            conn->challenge_pin = 0;
++            if (conn->pin_fail_count >= MAX_PW_ATTEMPTS) http_response_set_disconnect(response, 1);
++            goto authentication_failed;
++        }
+ 
+         if (logger_debug) {
+             char *str = utils_data_to_string((const unsigned char *) client_epk, client_epk_len, 16);
+             logger_log(raop->logger, LOGGER_DEBUG, "client_epk %d:\n%s\n", (int) client_epk_len, str);
++            free(str);
+             str = utils_data_to_string((const unsigned char *) client_authtag, client_authtag_len, 16);
+             logger_log(raop->logger, LOGGER_DEBUG, "client_authtag  %d:\n%s\n", (int) client_authtag_len, str);
+             free (str);
+@@ -415,13 +480,23 @@
+         free (client_epk);
+         plist_free(req_root_node);
+         ret = srp_confirm_pair_setup(conn->session, raop->pairing, epk, authtag);
+-        if (ret < 0) {
++        if (ret != ED25519_KEY_SIZE) {
+             logger_log(raop->logger, LOGGER_ERR, "pair-pin-setup (step 3): client authentication failed\n");
++            conn->pair_setup_pin_ok = false;
++            conn->pin_verified = false;
++            conn->pin_fail_count++;
++            conn->challenge_pin = 0;
++            if (conn->pin_fail_count >= MAX_PW_ATTEMPTS) http_response_set_disconnect(response, 1);
+             goto authentication_failed;
+         } else {
+             logger_log(raop->logger, LOGGER_DEBUG, "pair-pin-setup success\n");
+         }
+         pairing_session_set_setup_status(conn->session);
++        conn->pair_setup_pin_ok = true;
++        conn->pin_fail_count = 0;
++        if (conn->challenge_pin < 10000) {
++            conn->challenge_pin = 0;
++        }
+         plist_t res_root_node = plist_new_dict();
+         plist_t res_epk_node = plist_new_data((const char *) epk, 32);
+         plist_t res_authtag_node = plist_new_data((const char *) authtag, 16);
+@@ -431,6 +506,8 @@
+         plist_free(res_root_node);
+         http_response_add_header(response, "Content-Type", "application/x-apple-binary-plist");
+         return;
++    } else {
++        plist_free(req_root_node);
+     }
+  authentication_failed:;
+     http_response_init(response, "RTSP/1.0", 470, "Client Authentication Failure");
+@@ -442,13 +519,17 @@
+                        char **response_data, int *response_datalen)
+ {
+     raop_t *raop = conn->raop;
++    if (raop->use_pin) {
++        http_response_init(response, "RTSP/1.0", 470, "Client Authentication Failure");
++        return;
++    }
+     unsigned char public_key[ED25519_KEY_SIZE];
+     //const char *data;
+     int datalen = 0;
+ 
+     //data =
+-    http_request_get_data(request, &datalen);
+-    if (datalen != 32) {
++    const char *data = http_request_get_data(request, &datalen);
++    if (!data || datalen != 32) {
+         logger_log(raop->logger, LOGGER_ERR, "Invalid pair-setup data");
+         return;
+     }
+@@ -473,9 +554,9 @@
+     bool register_check = false;  
+     if (pairing_session_check_handshake_status(conn->session)) {
+         if (raop->use_pin) {
+-            pairing_session_set_setup_status(conn->session);
+             register_check = true;
+         } else {
++            http_response_init(response, "RTSP/1.0", 470, "Client Authentication Failure");
+             return;
+         }
+     }
+@@ -485,39 +566,54 @@
+     int datalen = 0;
+ 
+     data = (unsigned char *) http_request_get_data(request, &datalen);
+-    if (datalen < 4) {
++    if (!data || datalen < 4) {
+         logger_log(raop->logger, LOGGER_ERR, "Invalid pair-verify data");
++        http_response_init(response, "RTSP/1.0", 470, "Client Authentication Failure");
+         return;
+     }
+     switch (data[0]) {
+     case 1:
+         if (datalen != 4 + X25519_KEY_SIZE + ED25519_KEY_SIZE) {
+             logger_log(raop->logger, LOGGER_ERR, "Invalid pair-verify data");
++            http_response_init(response, "RTSP/1.0", 470, "Client Authentication Failure");
+             return;
+         }
+-        /* We can fall through these errors, the result will just be garbage... */
+         if (pairing_session_handshake(conn->session, data + 4, data + 4 + X25519_KEY_SIZE)) {
+             logger_log(raop->logger, LOGGER_ERR, "Error initializing pair-verify handshake");
++            http_response_init(response, "RTSP/1.0", 470, "Client Authentication Failure");
++            return;
+         }
+         if (pairing_session_get_public_key(conn->session, public_key)) {
+             logger_log(raop->logger, LOGGER_ERR, "Error getting ECDH public key");
++            http_response_init(response, "RTSP/1.0", 470, "Client Authentication Failure");
++            return;
+         }
+         if (pairing_session_get_signature(conn->session, signature)) {
+             logger_log(raop->logger, LOGGER_ERR, "Error getting ED25519 signature");
++            http_response_init(response, "RTSP/1.0", 470, "Client Authentication Failure");
++            return;
+         }
+         if (register_check) {
+-            bool registered_client = true;
++            bool registered_client = false;
+             if (raop->callbacks.check_register) {
+                 const unsigned char *pk = data + 4 + X25519_KEY_SIZE;
+                 char *pk64 = NULL;
+                 ed25519_pk_to_base64(pk, &pk64);
+-                registered_client = raop->callbacks.check_register(raop->callbacks.cls, pk64);
++                if (pk64) {
++                    registered_client = raop->callbacks.check_register(raop->callbacks.cls, pk64);
++                }
+                 free (pk64);
+             }
+ 
+             if (!registered_client) {
++                conn->register_verified = false;
++                conn->pin_verified = false;
++                http_response_init(response, "RTSP/1.0", 470, "Client Authentication Failure");
++                http_response_set_disconnect(response, 1);
+                 return;
+             }
++            pairing_session_set_setup_status(conn->session);
++            conn->register_verified = true;
+         }
+         *response_data = calloc(1, sizeof(public_key) + sizeof(signature));
+         if (*response_data) {
+@@ -531,17 +627,30 @@
+         logger_log(raop->logger, LOGGER_DEBUG, "2nd pair-verify step: checking signature");
+         if (datalen != 4 + PAIRING_SIG_SIZE) {
+             logger_log(raop->logger, LOGGER_ERR, "Invalid pair-verify data");
++            http_response_init(response, "RTSP/1.0", 470, "Client Authentication Failure");
+             return;
+         }
+ 
+         if (pairing_session_finish(conn->session, data + 4)) {
+             logger_log(raop->logger, LOGGER_ERR, "Incorrect pair-verify signature");
++            conn->pin_verified = false;
++            http_response_init(response, "RTSP/1.0", 470, "Client Authentication Failure");
+             http_response_set_disconnect(response, 1);
+             return;
+         }
++        if (raop->use_pin && !conn->pair_setup_pin_ok && !conn->register_verified) {
++            conn->pin_verified = false;
++            http_response_init(response, "RTSP/1.0", 470, "Client Authentication Failure");
++            http_response_set_disconnect(response, 1);
++            return;
++        }
++        conn->pin_verified = true;
+         logger_log(raop->logger, LOGGER_DEBUG, "pair-verify: signature is verified");	    
+         http_response_add_header(response, "Content-Type", "application/octet-stream");
+         break;
++    default:
++        http_response_init(response, "RTSP/1.0", 470, "Client Authentication Failure");
++        break;
+     }
+ }
+ 
+@@ -555,6 +664,10 @@
+     int datalen = 0;
+ 
+     data = (unsigned char *) http_request_get_data(request, &datalen);
++    if (!data) {
++        logger_log(raop->logger, LOGGER_ERR, "Invalid fp-setup data");
++        return;
++    }
+     if (datalen == 16) {
+         *response_data = calloc(142, sizeof(char));
+         if (*response_data) {
+@@ -620,7 +733,14 @@
+ 
+     // Parsing bplist
+     plist_t req_root_node = NULL;
+-    plist_from_bin(data, data_len, &req_root_node);
++    if (data && data_len > 0) {
++        plist_from_bin(data, data_len, &req_root_node);
++    }
++    if (!req_root_node || !PLIST_IS_DICT(req_root_node)) {
++        plist_free(req_root_node);
++        http_response_init(response, "RTSP/1.0", 400, "Bad Request");
++        return;
++    }
+     plist_t req_ekey_node = plist_dict_get_item(req_root_node, "ekey");
+     plist_t req_eiv_node = plist_dict_get_item(req_root_node, "eiv");
+ 	
+@@ -650,7 +770,7 @@
+             authorization = http_request_get_header(request, "Authorization");
+             if (!authorization) {
+                 // if random_pw is set, but client has changed, unset it 
+-                if (raop->random_pw && strncmp(raop->random_pw + pin_len + 1,  deviceID, 17)) {
++                if (raop->random_pw && deviceID && strncmp(raop->random_pw + pin_len + 1,  deviceID, 17)) {
+                     free(raop->random_pw);
+                     raop->random_pw = NULL;
+                 }
+@@ -685,7 +805,6 @@
+                 if (raop->callbacks.display_pin) {
+                     raop->callbacks.display_pin(raop->callbacks.cls, raop->random_pw);
+                 }
+-                logger_log(raop->logger, LOGGER_INFO, "*** CLIENT MUST NOW ENTER PIN = \"%s\" AS AIRPLAY PASSWORD", raop->random_pw);
+                 raop->auth_fail_count++;
+             }
+ 	    if (len && !conn->authenticated) {
+@@ -695,8 +814,10 @@
+                 char nonce_string[33] = { '\0' };
+                 //bool stale = false;  //not implemented
+                 if (len && authorization) {
+-                    const char *ptr = strstr(authorization, "nonce=\"") +  strlen("nonce=\"");
+-                    strncpy(nonce_string, ptr, 32);
++                    const char *nonce_hdr = strstr(authorization, "nonce=\"");
++                    if (nonce_hdr) {
++                        strncpy(nonce_string, nonce_hdr + strlen("nonce=\""), 32);
++                    }
+                     const char *method = http_request_get_method(request);
+                     conn->authenticated = pairing_digest_verify(method, authorization, password);
+ 		    if (!conn->authenticated) {
+@@ -708,7 +829,7 @@
+                     }
+                     if (conn->authenticated) {
+                         //printf("initial authenticatication OK\n");
+-                        conn->authenticated = conn->authenticated && !strcmp(nonce_string, raop->nonce);
++                        conn->authenticated = conn->authenticated && raop->nonce && !strcmp(nonce_string, raop->nonce);
+                         if (!conn->authenticated) {
+                             logger_log(raop->logger, LOGGER_INFO, "authentication rejected (nonce mismatch) %s %s",
+                                        nonce_string, raop->nonce);
+@@ -730,7 +851,11 @@
+                     unsigned char nonce[16] = { '\0' };
+                     int len = 16;
+                     uint64_t now = raop_ntp_get_local_time();
+-                    assert (!pairing_session_make_nonce(conn->session, &now, url, nonce, len));
++                    if (pairing_session_make_nonce(conn->session, &now, url, nonce, len) != 0) {
++                        plist_free(res_root_node);
++                        plist_free(req_root_node);
++                        return;
++                    }
+                     if (raop->nonce) {
+                         free(raop->nonce);
+                     }
+@@ -761,9 +886,11 @@
+             char *client_device_id = NULL;
+             char *client_pk = NULL;   /* encoded as null-terminated  base64 string, must be freed*/
+             get_pairing_session_client_data(conn->session, &client_device_id, &client_pk);
+-            if (client_pk && !strcmp(deviceID, client_device_id)) { 
++            if (client_pk && client_device_id && !strcmp(deviceID, client_device_id)) { 
+                 raop->callbacks.register_client(raop->callbacks.cls, client_device_id, client_pk, name); 
+-                free (client_pk);
++            }
++            if (client_pk) {
++                free(client_pk);
+             }
+         }
+         plist_mem_free(deviceID);
+@@ -780,6 +907,13 @@
+         }
+ 
+         plist_get_data_val(req_eiv_node, &eiv, &eiv_len);
++        if (!eiv || eiv_len != 16) {
++            free(eiv);
++            plist_free(res_root_node);
++            plist_free(req_root_node);
++            http_response_init(response, "RTSP/1.0", 400, "Bad Request");
++            return;
++        }
+         memcpy(aesiv, eiv, 16);
+         free(eiv);	
+         logger_log(raop->logger, LOGGER_DEBUG, "eiv_len = %llu", eiv_len);
+@@ -792,6 +926,13 @@
+         char* ekey = NULL;
+         uint64_t ekey_len = 0;
+         plist_get_data_val(req_ekey_node, &ekey, &ekey_len);
++        if (!ekey || ekey_len != 72) {
++            free(ekey);
++            plist_free(res_root_node);
++            plist_free(req_root_node);
++            http_response_init(response, "RTSP/1.0", 400, "Bad Request");
++            return;
++        }
+         memcpy(eaeskey,ekey,72);
+         free(ekey);
+         logger_log(raop->logger, LOGGER_DEBUG, "ekey_len = %llu", ekey_len);
+@@ -919,7 +1060,9 @@
+         }
+         conn->raop_ntp = raop_ntp_init(raop->logger, &raop->callbacks, remote,
+                                        conn->remotelen, (unsigned short) timing_rport, &time_protocol);
+-        raop_ntp_start(conn->raop_ntp, &timing_lport);
++        if (conn->raop_ntp) {
++            raop_ntp_start(conn->raop_ntp, &timing_lport);
++        }
+         conn->raop_rtp = raop_rtp_init(raop->logger, &raop->callbacks, conn->raop_ntp,
+                                        remote, conn->remotelen, aeskey, aesiv);
+         conn->raop_rtp_mirror = raop_rtp_mirror_init(raop->logger, &raop->callbacks,
+@@ -1181,7 +1324,13 @@
+     int data_len = 0;
+     data = http_request_get_data(request, &data_len);
+     plist_t req_root_node = NULL;
+-    plist_from_bin(data, data_len, &req_root_node);
++    if (data && data_len > 0) {
++        plist_from_bin(data, data_len, &req_root_node);
++    }
++    if (!req_root_node || !PLIST_IS_DICT(req_root_node)) {
++        plist_free(req_root_node);
++        return;
++    }
+     plist_t req_audiomode_node = plist_dict_get_item(req_root_node, "audioMode");
+     plist_get_string_val(req_audiomode_node, &audiomode);
+     if (audiomode) {
+@@ -1253,8 +1402,11 @@
+     bool teardown_96 = false, teardown_110 = false;
+     data = http_request_get_data(request, &data_len);
+     plist_t req_root_node = NULL;
+-    plist_from_bin(data, data_len, &req_root_node);
+-    plist_t req_streams_node = plist_dict_get_item(req_root_node, "streams");
++    if (data && data_len > 0) {
++        plist_from_bin(data, data_len, &req_root_node);
++    }
++    plist_t req_streams_node = (req_root_node && PLIST_IS_DICT(req_root_node))
++        ? plist_dict_get_item(req_root_node, "streams") : NULL;
+     /* Process stream teardown requests */
+     if (PLIST_IS_ARRAY(req_streams_node)) {
+         uint64_t val = 0;
+--- a/lib/http_handlers.h
++++ b/lib/http_handlers.h
+@@ -28,6 +28,27 @@
+     return (void *) raop->airplay_video[raop->current_video];
+ }
+ 
++static bool
++is_internal_hls(airplay_video_t *airplay_video, const char *location) {
++    if (!airplay_video || !location) {
++        return false;
++    }
++    if (!get_master_playlist(airplay_video)) {
++        return false;
++    }
++    const char *local_prefix = get_uri_local_prefix(airplay_video);
++    if (!local_prefix || !*local_prefix) {
++        return false;
++    }
++    size_t prefix_len = strlen(local_prefix);
++    if (strncmp(location, local_prefix, prefix_len) != 0) {
++        return false;
++    }
++    const char *suffix = location + prefix_len;
++    return strncmp(suffix, "/master.m3u8", 12) == 0 &&
++           (suffix[12] == '\0' || suffix[12] == '?');
++}
++
+ static int
+ get_playlist_by_uuid(raop_t *raop, const char *uuid) {
+     for (int i = 0 ;i < MAX_AIRPLAY_VIDEO; i++) {
+@@ -110,13 +131,16 @@
+     float scrub_position = 0.0f;
+     if (data) {
+         data++;
+-        const char *position = strstr(data, "=") + 1;
+-        char *end = NULL;
+-        double value = strtod(position, &end);
+-        if (end && end != position) {
+-            scrub_position = (float) value;
+-            logger_log(raop->logger, LOGGER_DEBUG, "http_handler_scrub: got position = %.6f",
+-                       scrub_position);	  
++        const char *eq = strstr(data, "=");
++        if (eq) {
++            const char *position = eq + 1;
++            char *end = NULL;
++            double value = strtod(position, &end);
++            if (end && end != position) {
++                scrub_position = (float) value;
++                logger_log(raop->logger, LOGGER_DEBUG, "http_handler_scrub: got position = %.6f",
++                           scrub_position);	  
++            }
+         }
+     }
+     logger_log(raop->logger, LOGGER_DEBUG, "**********************SCRUB %f ***********************",scrub_position);
+@@ -133,12 +157,15 @@
+     float rate_value = 0.0f;
+     if (data) {
+         data++;
+-        const char *rate = strstr(data, "=") + 1;
+-        char *end = NULL;
+-        float value = strtof(rate, &end);
+-        if (end && end != rate) {
+-            rate_value =  value;
+-            logger_log(raop->logger, LOGGER_DEBUG, "http_handler_rate: got rate = %.6f", rate_value);
++        const char *eq = strstr(data, "=");
++        if (eq) {
++            const char *rate = eq + 1;
++            char *end = NULL;
++            float value = strtof(rate, &end);
++            if (end && end != rate) {
++                rate_value =  value;
++                logger_log(raop->logger, LOGGER_DEBUG, "http_handler_rate: got rate = %.6f", rate_value);
++            }
+         }
+     }
+     raop->callbacks.on_video_rate(raop->callbacks.cls, rate_value);
+@@ -278,8 +305,10 @@
+     http_response_add_header(response, "Content-Type", "application/x-apple-binary-plist");
+     int req_datalen = 0;
+     const unsigned char *req_data = (unsigned char *) http_request_get_data(request, &req_datalen);
+-    logger_log(raop->logger, LOGGER_ERR, "only FairPlay version 0x03 is implemented, version is 0x%2.2x",
+-               req_data[4]);
++    if (req_data && req_datalen > 4) {
++        logger_log(raop->logger, LOGGER_ERR, "only FairPlay version 0x03 is implemented, version is 0x%2.2x",
++                   req_data[4]);
++    }
+     http_response_init(response, "HTTP/1.1", 421, "Misdirected Request");
+ }
+ 
+@@ -467,17 +496,19 @@
+         goto post_action_error;
+     }    
+     const char *apple_session_id = get_apple_session_id(airplay_video);
+-    if (strcmp(session_id, apple_session_id)){
++    if (!apple_session_id || strcmp(session_id, apple_session_id)){
+         logger_log(raop->logger, LOGGER_ERR, "X-Apple-Session-ID has changed:\n  was:\"%s\"\n  now:\"%s\"",
+-                   apple_session_id, session_id);
++                   apple_session_id ? apple_session_id : "(null)", session_id);
+         goto post_action_error;
+     }
+ 
+     /* verify that this request contains a binary plist*/
+     char *header_str = NULL;
+     http_request_get_header_string(request, &header_str);
+-    logger_log(raop->logger, LOGGER_DEBUG, "request header: %s", header_str);
+-    data_is_plist = (strstr(header_str,"apple-binary-plist") != NULL);
++    if (header_str) {
++        logger_log(raop->logger, LOGGER_DEBUG, "request header: %s", header_str);
++        data_is_plist = (strstr(header_str,"apple-binary-plist") != NULL);
++    }
+     free(header_str);
+     if (!data_is_plist) {
+         logger_log(raop->logger, LOGGER_INFO, "POST /action: did not receive expected plist from client");	
+@@ -492,6 +523,9 @@
+         goto post_action_error;
+     }
+     plist_from_bin(request_data, request_datalen, &req_root_node);
++    if (!req_root_node || !PLIST_IS_DICT(req_root_node)) {
++        goto post_action_error;
++    }
+ 
+     /* determine type of data */
+     plist_t req_type_node = plist_dict_get_item(req_root_node, "type");
+@@ -525,7 +559,7 @@
+         plist_t req_params_item_uuid_node = plist_dict_get_item(req_params_item_node, "uuid");
+         char* remove_uuid = NULL;
+         plist_get_string_val(req_params_item_uuid_node, &remove_uuid);
+-        assert(remove_uuid);
++        if (!remove_uuid) goto post_action_error;
+         int id  =  get_playlist_by_uuid(raop, remove_uuid);
+         if (id == raop->current_video) {
+             raop->current_video = -1;
+@@ -622,8 +656,8 @@
+         } else {
+             playlist = (char *) malloc(fcup_response_datalen + 1);
+             if (!playlist) {
+-                printf("Memory allocation failed (playlist)\n");
+-                exit(1);
++                plist_mem_free(fcup_response_url);
++                goto post_action_error;
+             }
+             playlist[fcup_response_datalen] = '\0';
+             memcpy(playlist, fcup_response_data, fcup_response_datalen);
+@@ -682,9 +716,12 @@
+                                                              get_next_FCUP_RequestID(airplay_video));
+             set_next_media_uri_id(airplay_video, ++uri_num);
+         } else {
+-            raop->callbacks.on_video_play(raop->callbacks.cls,
+-                                                get_playback_location(airplay_video),
+-                                                get_start_position_seconds(airplay_video));
++            const char *loc = get_playback_location(airplay_video);
++            if (raop->callbacks.on_video_play && loc) {
++                raop->callbacks.on_video_play(raop->callbacks.cls, loc,
++                                              get_start_position_seconds(airplay_video),
++                                              conn->peer, is_internal_hls(airplay_video, loc));
++            }
+         }
+ 
+ 
+@@ -753,12 +790,19 @@
+         if (pos) plist_get_real_val(pos, &seconds);
+         raop->current_video = -1; /* Never apply direct controls to a previous proxy playlist. */
+         logger_log(raop->logger, LOGGER_INFO, "Direct video request");
+-        raop->callbacks.on_video_play(raop->callbacks.cls, playback_location, (float)seconds);
++        if (raop->callbacks.on_video_play) {
++            raop->callbacks.on_video_play(raop->callbacks.cls, playback_location, (float)seconds,
++                                          conn->peer, false);
++        }
+         plist_mem_free(playback_uuid);
+         plist_mem_free(playback_location);
+         plist_free(req_root_node);
+         return;
+     }
++    if (strlen(apple_session_id) != 36 || strlen(playback_uuid) != 36) {
++        plist_mem_free(playback_uuid);
++        goto play_error;
++    }
+     plist_mem_free(playback_location);
+     playback_location = NULL;
+ 
+@@ -782,14 +826,19 @@
+         plist_free(req_root_node);
+         raop->current_video = id;
+         airplay_video = hls_get_current_video(raop);
+-        assert(airplay_video);
++        if (!airplay_video) {
++            goto play_error;
++        }
+         set_apple_session_id(airplay_video, apple_session_id, strlen(apple_session_id));
+         float resume_pos = get_resume_position_seconds(airplay_video);
+         float start_pos = get_start_position_seconds(airplay_video);
+ 	//printf("========= %f ============call on_video_play===== %f ==========\n", start_pos, resume_pos);
+-        raop->callbacks.on_video_play(raop->callbacks.cls,
+-                                      get_playback_location(airplay_video),
+-                                      resume_pos > start_pos ? resume_pos : start_pos);
++        const char *loc = get_playback_location(airplay_video);
++        if (raop->callbacks.on_video_play && loc) {
++            raop->callbacks.on_video_play(raop->callbacks.cls, loc,
++                                          resume_pos > start_pos ? resume_pos : start_pos,
++                                          conn->peer, is_internal_hls(airplay_video, loc));
++        }
+         return;
+     }
+     
+@@ -877,7 +926,10 @@
+         logger_log(raop->logger, LOGGER_INFO,
+                    "Direct (non-proxied) playback Content-Location:\n%s", playback_location);
+         set_playback_location(airplay_video, playback_location, strlen(playback_location));
+-        raop->callbacks.on_video_play(raop->callbacks.cls, playback_location, start_position_seconds);
++        if (raop->callbacks.on_video_play) {
++            raop->callbacks.on_video_play(raop->callbacks.cls, playback_location, start_position_seconds,
++                                          conn->peer, false);
++        }
+         plist_mem_free(playback_location);
+         if (req_root_node) {
+             plist_free(req_root_node);
+@@ -887,17 +939,15 @@
+         size_t len = strlen(get_uri_local_prefix(airplay_video)) + strlen(uri_suffix);
+         char *location = (char *) calloc(len + 1, sizeof(char));
+         if (!location) {
+-            printf("Memory allocation failed (location)\n");
+-            exit(1);
++            goto play_error;
+         }
+         strcat(location, get_uri_local_prefix(airplay_video));
+         strcat(location, uri_suffix);
+         set_playback_location(airplay_video, location, strlen(location));
+         free(location);
+         char *uri_prefix = (char *) calloc(strlen(playback_location) + 1, sizeof(char));
+-        if (!playback_location) {
+-            printf("Memeory allocation failed (playback_location)\n");
+-            exit(1);
++        if (!uri_prefix) {
++            goto play_error;
+         }
+         strcat(uri_prefix, playback_location);
+         char *end = strstr(uri_prefix, "/master.m3u8");
+@@ -923,7 +973,9 @@
+     logger_log(raop->logger, LOGGER_ERR, "Could not find valid Plist Data for POST/play request, Unhandled");
+     http_response_init(response, "HTTP/1.1", 400, "Bad Request");
+     http_response_set_disconnect(response, 1);
+-    raop->callbacks.conn_reset(raop->callbacks.cls, 2);
++    if (raop->callbacks.conn_reset) {
++        raop->callbacks.conn_reset(raop->callbacks.cls, 2);
++    }
+ }
+ 
+ /* the HLS handler handles http requests GET /[uri] on the HLS channel from the media player to the Server, asking for
+@@ -944,7 +996,10 @@
+         return;
+     }
+     const char *method = http_request_get_method(request);
+-    assert (!strcmp(method, "GET"));
++    if (!method || strcmp(method, "GET")) {
++        http_response_init(response, "HTTP/1.1", 405, "Method Not Allowed");
++        return;
++    }
+     const char *url = http_request_get_url(request);    
+     const char* upgrade = http_request_get_header(request, "Upgrade");
+     if (upgrade) {
+@@ -967,8 +1022,8 @@
+             size_t len = strlen(master_playlist);
+             char * data = (char *) malloc(len + 1);
+             if (!data) {
+-                printf("Memory allocation failed (data)\n");
+-                exit(1);
++                http_response_init(response, "HTTP/1.1", 500, "Internal Server Error");
++                return;
+             }
+             memcpy(data, master_playlist, len);
+             data[len] = '\0';

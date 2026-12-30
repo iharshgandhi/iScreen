@@ -10,11 +10,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import io.github.seancheung.airplayer.security.ReceiverAccess
 import io.github.seancheung.airplayer.service.AirPlayService
+import io.github.seancheung.airplayer.ui.AccessApprovalOverlay
+import io.github.seancheung.airplayer.ui.FirstRunConsentOverlay
 import io.github.seancheung.airplayer.ui.MainScreen
 import io.github.seancheung.airplayer.ui.theme.AirPlayTheme
 import io.github.seancheung.airplayer.viewmodel.MainViewModel
@@ -30,6 +35,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
     private var service: AirPlayService? = null
     private val visible = mutableStateOf(false)
+    private val lanConsentAccepted = mutableStateOf(false)
     private var bound = false
     private val logCallback: (String) -> Unit = { viewModel.addLog(it) }
     private val pinCallback: (String?) -> Unit = { viewModel.showPin(it) }
@@ -55,6 +61,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        lanConsentAccepted.value = getSharedPreferences(CONSENT_PREFS, MODE_PRIVATE)
+            .getBoolean(KEY_LAN_CONSENT, false)
 
 
         lifecycleScope.launch {
@@ -95,22 +103,57 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             if (visible.value) AirPlayTheme {
-                MainScreen(
-                    viewModel = viewModel,
-                    onSurfaceAvailable = { viewModel.onSurfaceAvailable(it) },
-                    onSurfaceDestroyed = { viewModel.onSurfaceDestroyed() },
-                )
+                if (lanConsentAccepted.value) {
+                    val pendingPrompt by ReceiverAccess.pending.collectAsStateWithLifecycle()
+                    MainScreen(
+                        viewModel = viewModel,
+                        onSurfaceAvailable = { viewModel.onSurfaceAvailable(it) },
+                        onSurfaceDestroyed = { viewModel.onSurfaceDestroyed() },
+                    )
+                    pendingPrompt?.let { prompt ->
+                        AccessApprovalOverlay(
+                            promptId = prompt.id,
+                            peer = prompt.peer,
+                            onAllowOnce = { id -> ReceiverAccess.respond(id, allow = true) },
+                            onDecline = { id -> ReceiverAccess.respond(id, allow = false) },
+                        )
+                    }
+                } else {
+                    FirstRunConsentOverlay(
+                        onEnableReceiver = ::acceptLanConsent,
+                        onExit = ::finish,
+                    )
+                }
             }
         }
+    }
+
+    private fun acceptLanConsent() {
+        getSharedPreferences(CONSENT_PREFS, MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_LAN_CONSENT, true)
+            .apply()
+        lanConsentAccepted.value = true
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            bindAirPlayService()
+        }
+    }
+
+    private fun bindAirPlayService() {
+        if (bound) return
+        bound = bindService(Intent(this, AirPlayService::class.java), connection, BIND_AUTO_CREATE)
     }
 
     override fun onStart() {
         super.onStart()
         visible.value = true
-        bound = bindService(Intent(this, AirPlayService::class.java), connection, BIND_AUTO_CREATE)
+        if (lanConsentAccepted.value) {
+            bindAirPlayService()
+        }
     }
 
     override fun onStop() {
+        ReceiverAccess.cancelAll()
         visible.value = false
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (isChangingConfigurations) viewModel.onConfigChangeDestroy()
@@ -126,5 +169,10 @@ class MainActivity : ComponentActivity() {
             unbindService(connection)
         }
         super.onStop()
+    }
+
+    private companion object {
+        const val CONSENT_PREFS = "receiver_consent"
+        const val KEY_LAN_CONSENT = "lan_consent_accepted"
     }
 }
